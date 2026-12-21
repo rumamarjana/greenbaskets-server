@@ -1,5 +1,6 @@
 
 import {  Decimal128 } from "mongodb";
+import { db } from "../../config/db.ts";
 
 export type ProductUnit =
   | "piece"
@@ -47,3 +48,6 @@ export interface IProduct {
   createdAt: string;
   updatedAt: string;
 }
+
+
+ export  const productCollection = db.collection<IProduct>('products');

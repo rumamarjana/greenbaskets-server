@@ -1,9 +1,11 @@
-import type {IProduct} from "../product/product.model.ts";
+import {productCollection, type IProduct} from "../product/product.model.ts";
 import { Decimal128 } from "mongodb";
 
 
 const loadAllProducts =async(): Promise<IProduct[]> =>{
-   return fakeProducts
+    const cursor = productCollection.find();
+    return cursor.toArray();
+
 }
 
  
