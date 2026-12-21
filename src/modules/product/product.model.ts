@@ -1,0 +1,49 @@
+
+import {  Decimal128 } from "mongodb";
+
+export type ProductUnit =
+  | "piece"
+  | "kg"
+  | "g"
+  | "litre"
+  | "ml"
+  | "pack";
+
+export type ProductStatus =
+  | "draft"
+  | "active"
+  | "archived";
+
+export interface ProductPrice {
+  amount: Decimal128;
+  currency: string;
+}
+
+export interface IProduct {
+  _id?: string;
+
+  storeId: string;
+  categoryId: string;
+
+  name: string;
+  slug: string;
+  description?: string | null;
+
+  imageKeys?: string[];
+
+  unit: ProductUnit;
+
+  price: ProductPrice;
+  compareAtPrice?: ProductPrice | null;
+
+  status: ProductStatus;
+
+  tags?: string[];
+
+  attributes?: Record<string, unknown>;
+
+  deletedAt?: Date | null;
+
+  createdAt: string;
+  updatedAt: string;
+}
