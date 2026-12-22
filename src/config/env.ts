@@ -1,0 +1,35 @@
+import "dotenv/config"
+import { z } from "zod"
+
+const envSchema = z.object({
+  PORT: z.coerce.number().int().positive().default(5000),
+  CLIENT_ORIGIN: z.url().default("http://localhost:3000"),
+  BETTER_AUTH_URL: z.url().default("http://localhost:5000"),
+  BETTER_AUTH_SECRET: z
+    .string()
+    .min(32, "BETTER_AUTH_SECRET must be at least 32 characters")
+    .refine(
+      (value) => !value.startsWith("replace-me-"),
+      "Replace the example BETTER_AUTH_SECRET with a private random secret",
+    ),
+  MONGODB_URI: z
+    .string()
+    .min(1, "MONGODB_URI is required")
+    .refine(
+      (value) => value.startsWith("mongodb://") || value.startsWith("mongodb+srv://"),
+      "MONGODB_URI must use mongodb:// or mongodb+srv://",
+    ),
+  DB_NAME: z.string().min(1).default("greenbasketDB"),
+})
+
+const result = envSchema.safeParse(process.env)
+
+if (!result.success) {
+  const issues = result.error.issues
+    .map(({ path, message }) => `${path.join(".")}: ${message}`)
+    .join("; ")
+
+  throw new Error(`Invalid server environment: ${issues}`)
+}
+
+export const env = result.data

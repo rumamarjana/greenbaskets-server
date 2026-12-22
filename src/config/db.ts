@@ -1,24 +1,30 @@
-import { MongoClient } from 'mongodb';
-import 'dotenv/config'
+import { MongoClient } from "mongodb"
 
-// const client = new MongoClient("mongodb+srv://greenbaskets_db:7P88aYLN5RIBgMMw@cluster0.pyssvpm.mongodb.net/");
-const client = new MongoClient(`mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.pyssvpm.mongodb.net/`);
+import { env } from "./env.ts"
+
+const client = new MongoClient(env.MONGODB_URI)
+let connectionPromise: Promise<void> | undefined
+
+export const db = client.db(env.DB_NAME)
 
 export async function connectToMongoDB() {
-  try {
-    await client.connect();
-    console.log("You successfully connected to MongoDB!");
-    return client;
-  } catch (err) {
-    console.dir(err);
+  if (!connectionPromise) {
+    connectionPromise = client
+      .connect()
+      .then(async () => {
+        await db.command({ ping: 1 })
+      })
+      .catch((error: unknown) => {
+        connectionPromise = undefined
+        throw error
+      })
   }
+
+  await connectionPromise
+  return db
 }
 
-export const db =client.db('greenbasketDB');  
-
-
-
-// Call this only when your application terminates
 export async function disconnectFromMongoDB() {
-  await client.close();
+  await client.close()
+  connectionPromise = undefined
 }
