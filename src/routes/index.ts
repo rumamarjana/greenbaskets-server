@@ -1,12 +1,16 @@
 import { Router } from "express";
 
+import { authRouter } from "../modules/auth/routes/auth.route.ts";
 import { availablityRouter } from "../modules/availability/availability.route.ts";
+import { categoryRouter } from "../modules/category/routes/category.route.ts";
 import { paymentRouter } from "../modules/payment/payment.route.ts";
 import {productRouter} from "../modules/product/product.route.ts"
 
 const router = Router();
 
 
+router.use('/auth', authRouter);
+router.use('/categories', categoryRouter);
 router.use('/payments', paymentRouter);
 router.use('/products',productRouter);
 router.use('/availability', availablityRouter);

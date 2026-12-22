@@ -1,10 +1,13 @@
 import { betterAuth, type BetterAuthOptions } from "better-auth"
+import { APIError, getSessionFromCtx } from "better-auth/api"
 import { z } from "zod"
+
+import { userRoles } from "./types/auth.types.ts"
 
 type AuthDatabase = NonNullable<BetterAuthOptions["database"]>
 type AuthRuntimeOptions = Pick<BetterAuthOptions, "baseURL" | "secret" | "trustedOrigins">
 
-export const userRoles = ["CUSTOMER", "STORE_MANAGER", "ADMIN"] as const
+export { userRoles }
 
 const photoUrlSchema = z
   .string()
@@ -46,10 +49,66 @@ export function createAuth(database: AuthDatabase, runtime: AuthRuntimeOptions) 
         role: {
           type: "string",
           required: true,
-          defaultValue: "CUSTOMER",
-          input: false,
+          input: true,
           validator: {
+            input: userRoleSchema,
             output: userRoleSchema,
+          },
+        },
+        isActive: {
+          type: "boolean",
+          required: true,
+          defaultValue: true,
+          input: false,
+        },
+      },
+    },
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (user, context) => {
+            const parsed = userRoleSchema.safeParse(user.role)
+            if (!parsed.success) {
+              throw new APIError("BAD_REQUEST", {
+                message: "Select a valid role: CUSTOMER, STORE_MANAGER, or ADMIN.",
+              })
+            }
+
+            if (parsed.data === "ADMIN") {
+              const session = context
+                ? await getSessionFromCtx(context, { disableCookieCache: true })
+                : null
+              const caller = session?.user as
+                | { role?: string; isActive?: boolean }
+                | undefined
+
+              if (
+                !session ||
+                caller?.role !== "ADMIN" ||
+                caller.isActive === false
+              ) {
+                throw new APIError("FORBIDDEN", {
+                  message:
+                    "Admin accounts can only be created by an authorized admin.",
+                })
+              }
+            }
+
+            return { data: { ...user, role: parsed.data, isActive: true } }
+          },
+        },
+      },
+      session: {
+        create: {
+          before: async (session, context) => {
+            const user = await context?.context.internalAdapter.findUserById(
+              session.userId,
+            )
+            if (user && (user as { isActive?: boolean }).isActive === false) {
+              throw new APIError("FORBIDDEN", {
+                message: "This account is inactive.",
+              })
+            }
           },
         },
       },

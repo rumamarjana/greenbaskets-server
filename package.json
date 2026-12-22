@@ -11,7 +11,8 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p src/tsconfig.json",
-    "test": "node --experimental-strip-types --test tests/unit/auth-signup.test.ts"
+    "test": "node --experimental-strip-types --test tests/unit/*.test.ts",
+    "seed:admin": "tsx src/scripts/seed-admin.ts"
   },
   "keywords": [],
   "author": "",

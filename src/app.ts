@@ -2,6 +2,7 @@ import cors from "cors"
 import express, { type Express, type Request, type Response } from "express"
 
 import { env } from "./config/env.ts"
+import { errorHandler } from "./lib/errors.ts"
 import { auth } from "./modules/auth/auth.ts"
 import { toNodeHandler } from "better-auth/node"
 import router from "./routes/index.ts"
@@ -23,5 +24,7 @@ app.use("/api/v1", router)
 app.get("/", (_req: Request, res: Response) => {
   res.send("GreenBasket server ready!")
 })
+
+app.use(errorHandler)
 
 export default app
