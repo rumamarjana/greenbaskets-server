@@ -23,8 +23,8 @@ export interface ProductPrice {
 export interface IProduct {
   _id: ObjectId;
 
-  storeId: string;
-  categoryId: string;
+  storeId: ObjectId | string;
+  categoryId: ObjectId | string;
 
   name: string;
   slug: string;
@@ -38,6 +38,7 @@ export interface IProduct {
   compareAtPrice?: ProductPrice | null;
 
   status: ProductStatus;
+  stock?: number;
 
   tags?: string[];
 

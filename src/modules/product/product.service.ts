@@ -1,13 +1,408 @@
-import {productCollection, type IProduct} from "../product/product.model.ts";
+import { db } from "../../config/db.ts";
 import { AppError } from "../../lib/errors.ts";
-import { Decimal128, ObjectId, type Collection } from "mongodb";
+import type { AuthenticatedUser } from "../auth/types/auth.types.ts";
+import { requireRole } from "../auth/services/role-authorization.ts";
+import { Decimal128, ObjectId, type Collection, type Document } from "mongodb";
+import { productCollection, type IProduct } from "./product.model.ts";
+import type { ProductCreateInput, ProductUpdateInput } from "./product.validation.ts";
 
+type StoreDocument = Document & {
+    _id: ObjectId | string;
+    ownerId: ObjectId | string;
+    name: string;
+    deletedAt?: Date | string | null;
+};
 
-const loadAllProducts =async(): Promise<IProduct[]> =>{
-    const cursor = productCollection.find();
-    return cursor.toArray();
+type CategoryLookupDocument = Document & {
+    _id: ObjectId | string;
+    name: string;
+    isActive?: boolean;
+};
 
+type InventoryDocument = Document & {
+    productId: ObjectId;
+    storeId?: ObjectId | string;
+    available: number | string | { toNumber(): number };
+};
+
+type CatalogProduct = IProduct & {
+    storeName: string | null;
+    categoryName: string | null;
+    isAvailable: boolean;
+};
+
+type ManagerProduct = IProduct & { stock: number };
+
+export type ProductDependencies = {
+    products: Pick<Collection<IProduct>, "find" | "findOne" | "insertOne" | "updateOne">;
+    stores: Pick<Collection<StoreDocument>, "find">;
+    inventory: Pick<Collection<InventoryDocument>, "find">;
+    categories?: Pick<Collection<CategoryLookupDocument>, "find">;
+};
+
+const defaultDependencies: ProductDependencies = {
+    products: productCollection,
+    stores: db.collection<StoreDocument>("stores"),
+    inventory: db.collection<InventoryDocument>("inventory"),
+    categories: db.collection<CategoryLookupDocument>("categories"),
+};
+
+function getIdVariants(id: ObjectId | string): Array<ObjectId | string> {
+    const stringId = id instanceof ObjectId ? id.toHexString() : id;
+    return ObjectId.isValid(stringId) ? [stringId, new ObjectId(stringId)] : [stringId];
 }
+
+function getIdString(id: ObjectId | string): string {
+    return id instanceof ObjectId ? id.toHexString() : id;
+}
+
+function uniqueIdVariants(ids: Array<ObjectId | string>): Array<ObjectId | string> {
+    const variants = ids.flatMap(getIdVariants);
+    return Array.from(
+        new Map(variants.map((id) => [`${typeof id}:${String(id)}`, id])).values(),
+    );
+}
+
+const loadAllProducts = async (
+    dependencies: ProductDependencies = defaultDependencies,
+): Promise<CatalogProduct[]> => {
+    const products = await dependencies.products
+        .find({ status: "active", deletedAt: null })
+        .sort({ createdAt: -1 })
+        .toArray();
+    if (products.length === 0) {
+        return [];
+    }
+
+    const storeIds = products.map((product) => product.storeId);
+    const categoryIds = products.map((product) => product.categoryId);
+    const inventoryCollection = dependencies.inventory;
+    const categoryCollection =
+        dependencies.categories ?? db.collection<CategoryLookupDocument>("categories");
+    const [stores, categories, inventory] = await Promise.all([
+        dependencies.stores
+            .find(
+                { _id: { $in: uniqueIdVariants(storeIds) } },
+                { projection: { name: 1 } },
+            )
+            .toArray(),
+        categoryCollection
+            .find(
+                { _id: { $in: uniqueIdVariants(categoryIds) } },
+                { projection: { name: 1 } },
+            )
+            .toArray(),
+        inventoryCollection
+            .find({
+                productId: { $in: products.map((product) => product._id) },
+                storeId: { $in: uniqueIdVariants(storeIds) },
+            })
+            .toArray(),
+    ]);
+
+    const storeNames = new Map(
+        stores.map((store) => [getIdString(store._id), store.name]),
+    );
+    const categoryNames = new Map(
+        categories.map((category) => [getIdString(category._id), category.name]),
+    );
+    const stockByProductId = new Map(
+        inventory.map((item) => [getIdString(item.productId), stockCount(item.available)]),
+    );
+
+    return products.map((product) => {
+        const { stock: legacyStock, ...catalogProduct } = product;
+        const productId = getIdString(product._id);
+        const hasInventoryRecord = stockByProductId.has(productId);
+        const trackedStock = stockByProductId.get(productId);
+        const stock =
+            !hasInventoryRecord
+                ? legacyStock === undefined
+                    ? null
+                    : stockCount(legacyStock)
+                : trackedStock;
+        if (
+            (stock === null || stock === undefined) &&
+            (hasInventoryRecord || legacyStock !== undefined)
+        ) {
+            throw new AppError(500, "INVALID_INVENTORY", "Product stock data is invalid.");
+        }
+        const isAvailable =
+            product.status === "active" &&
+            (stock === null || stock === undefined || stock > 0);
+        return {
+            ...catalogProduct,
+            storeName: storeNames.get(getIdString(product.storeId)) ?? null,
+            categoryName: categoryNames.get(getIdString(product.categoryId)) ?? null,
+            isAvailable,
+        };
+    });
+}
+
+function requireStoreManager(
+      manager: AuthenticatedUser | null,
+): AuthenticatedUser {
+      requireRole(manager?.role ?? null, ["STORE_MANAGER"]);
+      if (!manager) {
+          throw new AppError(401, "UNAUTHORIZED", "Authentication required.");
+      }
+      return manager;
+}
+
+async function getManagerStoreIds(
+    manager: AuthenticatedUser,
+    stores: ProductDependencies["stores"],
+): Promise<Array<ObjectId | string>> {
+    const assignedStores = await stores
+        .find({ ownerId: { $in: getIdVariants(manager.id) }, deletedAt: null })
+        .toArray();
+    return assignedStores.map((store) => store._id);
+}
+
+function compareAtAmount(price: string, discountPercent: number): string | null {
+    if (discountPercent === 0) {
+        return null;
+    }
+
+    const [whole, fraction = ""] = price.split(".");
+    const priceCents = BigInt(whole ?? "0") * 100n + BigInt(fraction.padEnd(2, "0"));
+    const denominator = BigInt(100 - discountPercent);
+    const compareAtCents = (priceCents * 100n + denominator / 2n) / denominator;
+    if (compareAtCents <= priceCents) {
+        throw new AppError(
+            400,
+            "VALIDATION_ERROR",
+            "The discount is too small to apply to this price.",
+        );
+    }
+
+    return `${compareAtCents / 100n}.${String(compareAtCents % 100n).padStart(2, "0")}`;
+}
+
+const createManagerProduct = async (
+    manager: AuthenticatedUser | null,
+    input: ProductCreateInput,
+    dependencies: ProductDependencies = defaultDependencies,
+): Promise<string> => {
+    const authenticatedManager = requireStoreManager(manager);
+    const storeIds = await getManagerStoreIds(authenticatedManager, dependencies.stores);
+    if (storeIds.length === 0) {
+        throw new AppError(
+            403,
+            "STORE_NOT_ASSIGNED",
+            "No store is assigned to this manager.",
+        );
+    }
+    if (storeIds.length > 1) {
+        throw new AppError(
+            409,
+            "STORE_ASSIGNMENT_AMBIGUOUS",
+            "Multiple stores are assigned to this manager; product assignment could not be determined.",
+        );
+    }
+    const assignedStoreId = storeIds[0];
+    if (assignedStoreId === undefined) {
+        throw new AppError(500, "STORE_ASSIGNMENT_INVALID", "Store assignment is invalid.");
+    }
+
+    const categoryCollection =
+        dependencies.categories ?? db.collection<CategoryLookupDocument>("categories");
+    const categories = await categoryCollection
+        .find({
+            _id: new ObjectId(input.categoryId),
+            isActive: { $ne: false },
+        })
+        .toArray();
+    if (categories.length === 0) {
+        throw new AppError(400, "INVALID_CATEGORY", "Select an active product category.");
+    }
+
+    const now = new Date().toISOString();
+    const productId = new ObjectId();
+    const baseSlug =
+        input.name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "") || "product";
+    const product: IProduct = {
+        _id: productId,
+        storeId: assignedStoreId,
+        categoryId: new ObjectId(input.categoryId),
+        name: input.name,
+        slug: `${baseSlug}-${productId.toHexString()}`,
+        description: input.description || null,
+        imageKeys: [input.imageKey],
+        unit: input.unit,
+        price: {
+            amount: Decimal128.fromString(input.price),
+            currency: "BDT",
+        },
+        compareAtPrice: (() => {
+            const amount = compareAtAmount(input.price, input.discountPercent);
+            return amount
+                ? { amount: Decimal128.fromString(amount), currency: "BDT" }
+                : null;
+        })(),
+        status: "active",
+        stock: input.stock,
+        tags: [],
+        deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
+    };
+
+    await dependencies.products.insertOne(product);
+    return productId.toHexString();
+};
+
+function stockCount(value: unknown): number | null {
+    let count: number;
+    if (typeof value === "number") {
+        count = value;
+    } else if (typeof value === "string") {
+        count = Number(value);
+    } else if (
+        typeof value === "object" &&
+        value !== null &&
+        "toNumber" in value &&
+        typeof (value as { toNumber?: unknown }).toNumber === "function"
+    ) {
+        count = (value as { toNumber(): number }).toNumber();
+    } else {
+        return null;
+    }
+    return Number.isSafeInteger(count) && count >= 0 ? count : null;
+}
+
+const loadManagerProducts = async (
+    manager: AuthenticatedUser | null,
+    dependencies: ProductDependencies = defaultDependencies,
+): Promise<ManagerProduct[]> => {
+    const authenticatedManager = requireStoreManager(manager);
+    const storeIds = await getManagerStoreIds(authenticatedManager, dependencies.stores);
+    if (storeIds.length === 0) {
+        return [];
+    }
+
+    const products = await dependencies.products
+        .find({
+            storeId: { $in: storeIds },
+            status: { $in: ["active", "draft"] },
+            deletedAt: null,
+        })
+        .toArray();
+    if (products.length === 0) {
+        return [];
+    }
+
+    const inventory = await dependencies.inventory
+        .find({
+            productId: { $in: products.map((product) => product._id) },
+            storeId: { $in: storeIds },
+        })
+        .toArray();
+    const stockByProductId = new Map(
+        inventory.map((item) => [getIdString(item.productId), stockCount(item.available)]),
+    );
+
+    return products.map((product) => {
+        const productId = getIdString(product._id);
+        const stock = stockByProductId.has(productId)
+            ? stockByProductId.get(productId)
+            : product.stock === undefined
+                ? 0
+                : stockCount(product.stock);
+        if (stock === null || stock === undefined) {
+            throw new AppError(
+                500,
+                "INVALID_INVENTORY",
+                "Product stock data is invalid.",
+            );
+        }
+        return { ...product, stock };
+    });
+};
+
+const updateManagerProduct = async (
+    manager: AuthenticatedUser | null,
+    productId: string,
+    input: ProductUpdateInput,
+    dependencies: ProductDependencies = defaultDependencies,
+): Promise<void> => {
+    const authenticatedManager = requireStoreManager(manager);
+    if (!ObjectId.isValid(productId)) {
+        throw new AppError(400, "VALIDATION_ERROR", "Invalid product ID.");
+    }
+
+    const storeIds = await getManagerStoreIds(authenticatedManager, dependencies.stores);
+    const product = await dependencies.products.findOne({
+        _id: new ObjectId(productId),
+        storeId: { $in: storeIds },
+        deletedAt: null,
+    });
+    if (!product) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found.");
+    }
+
+    const currency = product.price.currency;
+    const result = await dependencies.products.updateOne(
+        {
+            _id: product._id,
+            storeId: { $in: storeIds },
+            deletedAt: null,
+        },
+        {
+            $set: {
+                name: input.name,
+                categoryId: new ObjectId(input.categoryId),
+                description: input.description || null,
+                imageKeys: input.imageKey ? [input.imageKey] : [],
+                price: { amount: Decimal128.fromString(input.price), currency },
+                compareAtPrice: input.compareAtPrice
+                    ? {
+                        amount: Decimal128.fromString(input.compareAtPrice),
+                        currency,
+                    }
+                    : null,
+                updatedAt: new Date().toISOString(),
+            },
+        },
+    );
+    if (result.matchedCount === 0) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found.");
+    }
+};
+
+const deleteManagerProduct = async (
+    manager: AuthenticatedUser | null,
+    productId: string,
+    dependencies: ProductDependencies = defaultDependencies,
+): Promise<void> => {
+    const authenticatedManager = requireStoreManager(manager);
+    if (!ObjectId.isValid(productId)) {
+        throw new AppError(400, "VALIDATION_ERROR", "Invalid product ID.");
+    }
+
+    const storeIds = await getManagerStoreIds(authenticatedManager, dependencies.stores);
+    const deletedAt = new Date();
+    const result = await dependencies.products.updateOne(
+        {
+            _id: new ObjectId(productId),
+            storeId: { $in: storeIds },
+            deletedAt: null,
+        },
+        {
+            $set: {
+                status: "archived",
+                deletedAt,
+                updatedAt: deletedAt.toISOString(),
+            },
+        },
+    );
+    if (result.matchedCount === 0) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found.");
+    }
+};
 
 const loadProductById = async (
     productId: string,
@@ -32,6 +427,10 @@ const loadProductById = async (
 export default {
     loadAllProducts,
     loadProductById,
+    loadManagerProducts,
+    createManagerProduct,
+    updateManagerProduct,
+    deleteManagerProduct,
 }
 
 
