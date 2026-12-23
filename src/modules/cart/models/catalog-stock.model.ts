@@ -12,6 +12,8 @@ type CatalogProductDocument = Document & {
   _id: ObjectId
   storeId: ObjectId | string
   name: string
+  unit?: string
+  imageKeys?: string[]
   status?: string
   deletedAt?: Date | string | null
   price?: CatalogPriceDocument
@@ -111,6 +113,12 @@ export const catalogStockRepository: CatalogStockRepository = {
       id: toIdString(product._id),
       storeId: toIdString(product.storeId),
       name: product.name,
+      unit: typeof product.unit === "string" ? product.unit : "",
+      imageKey:
+        Array.isArray(product.imageKeys) &&
+        typeof product.imageKeys[0] === "string"
+          ? product.imageKeys[0]
+          : null,
       status: product.status ?? "draft",
       deletedAt: toDeletedAt(product.deletedAt),
       price: {

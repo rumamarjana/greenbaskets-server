@@ -150,6 +150,8 @@ async function buildQuote(
     lines.push({
       productId: item.productId,
       name: isActive && product ? product.name : "",
+      unit: isActive && product ? product.unit : "",
+      imageKey: isActive && product ? product.imageKey : null,
       quantity: item.quantity,
       quotedUnitPrice: {
         amount: formatScaledDecimal(quotedPriceScaled),

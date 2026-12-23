@@ -9,6 +9,8 @@ export type CatalogProduct = {
   id: string
   storeId: string
   name: string
+  unit: string
+  imageKey: string | null
   status: string
   deletedAt: string | null
   price: Money
@@ -23,6 +25,8 @@ export type CatalogStockRepository = {
 export type CartQuoteLine = {
   productId: string
   name: string
+  unit: string
+  imageKey: string | null
   quantity: number
   quotedUnitPrice: Money
   currentUnitPrice: Money

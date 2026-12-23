@@ -60,6 +60,7 @@ export type CartRepository = {
     currency: string,
   ): Promise<CartRecord | null>
   abandon(cartId: string): Promise<void>
+  convert(cartId: string): Promise<boolean>
 }
 
 const COLLECTION = "carts"
@@ -226,5 +227,24 @@ export const cartRepository: CartRepository = {
         },
       },
     )
+  },
+
+  async convert(cartId: string): Promise<boolean> {
+    const objectId = toObjectId(cartId)
+    if (!objectId) {
+      return false
+    }
+    const updated = await getCollection().findOneAndUpdate(
+      { _id: objectId, status: "active" },
+      {
+        $set: {
+          status: "converted",
+          items: [],
+          updatedAt: new Date(),
+        },
+      },
+      { returnDocument: "after" },
+    )
+    return updated !== null
   },
 }

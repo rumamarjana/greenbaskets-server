@@ -76,6 +76,8 @@ function makeProduct(overrides: Partial<CatalogProduct> = {}): CatalogProduct {
     id: new ObjectId().toHexString(),
     storeId: STORE_ID,
     name: "Fresh Organic Apples",
+    unit: "kg",
+    imageKey: "products/apples/apple-1.jpg",
     status: "active",
     deletedAt: null,
     price: { amount: "250.00", currency: "BDT" },
@@ -131,6 +133,16 @@ function createMemoryCartRepository(): CartRepository & {
       target.status = "abandoned"
       target.items = []
       target.updatedAt = new Date().toISOString()
+    },
+    async convert(cartId) {
+      const target = records.find(
+        (record) => record.id === cartId && record.status === "active",
+      )
+      if (!target) return false
+      target.status = "converted"
+      target.items = []
+      target.updatedAt = new Date().toISOString()
+      return true
     },
   }
 }
@@ -271,6 +283,8 @@ test("add, update, and remove items compute server-authoritative subtotals", asy
   assert.equal(afterApple.quote.subtotal.amount, "500.00")
   assert.equal(afterApple.quote.total.amount, "500.00")
   assert.equal(afterApple.quote.hasChanges, false)
+  assert.equal(afterApple.quote.lines[0]?.imageKey, "products/apples/apple-1.jpg")
+  assert.equal(afterApple.quote.lines[0]?.unit, "kg")
 
   const afterTomato = await addCartItem(
     customer,
