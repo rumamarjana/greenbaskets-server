@@ -14,7 +14,30 @@ const slugSchema = z
   .min(1)
   .max(100)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase letters, numbers, and hyphens")
-const imageKeySchema = z.string().trim().min(1).max(512).nullable()
+function isSafeImageReference(value: string): boolean {
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value)
+      return url.protocol === "http:" || url.protocol === "https:"
+    } catch {
+      return false
+    }
+  }
+  return (
+    !/[\s<>"']/.test(value) &&
+    !value.startsWith("//") &&
+    !value.includes("..") &&
+    /^\/?[A-Za-z0-9._/-]+$/.test(value)
+  )
+}
+
+const imageKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .refine(isSafeImageReference, "Use a valid http(s) image URL, root-relative path, or storage key")
+  .nullable()
 const sortOrderSchema = z.number().int().min(0).max(100000)
 
 export const categoryIdSchema = z.object({

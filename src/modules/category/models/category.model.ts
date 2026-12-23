@@ -7,12 +7,13 @@ export interface CategoryDocument extends Document {
   _id: ObjectId
   name: string
   slug: string
-  parentId: ObjectId | null
-  imageKey: string | null
-  sortOrder: number
-  isActive: boolean
-  createdAt: Date
-  updatedAt: Date
+  parentId?: ObjectId | null
+  imageKey?: string | null
+  imageUrl?: string | null
+  sortOrder?: number
+  isActive?: boolean
+  createdAt?: Date | string | null
+  updatedAt?: Date | string | null
 }
 
 export type CategoryRecord = {
@@ -67,17 +68,44 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
-function toRecord(document: CategoryDocument): CategoryRecord {
+function toIdString(value: unknown): string | null {
+  if (value instanceof ObjectId) {
+    return value.toHexString()
+  }
+  return typeof value === "string" ? value : null
+}
+
+function toIsoTimestamp(value: unknown, fallback: Date): string {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value.toISOString()
+  }
+  if (typeof value === "string" || typeof value === "number") {
+    const parsed = new Date(value)
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString()
+    }
+  }
+  return fallback.toISOString()
+}
+
+export function toRecord(document: CategoryDocument): CategoryRecord {
+  const fallbackTimestamp =
+    document._id instanceof ObjectId
+      ? document._id.getTimestamp()
+      : new Date(0)
+  const createdAt = toIsoTimestamp(document.createdAt, fallbackTimestamp)
+  const updatedAt = toIsoTimestamp(document.updatedAt, new Date(createdAt))
+
   return {
-    id: document._id.toHexString(),
+    id: toIdString(document._id) ?? "",
     name: document.name,
     slug: document.slug,
-    parentId: document.parentId ? document.parentId.toHexString() : null,
-    imageKey: document.imageKey ?? null,
-    sortOrder: document.sortOrder,
-    isActive: document.isActive,
-    createdAt: document.createdAt.toISOString(),
-    updatedAt: document.updatedAt.toISOString(),
+    parentId: toIdString(document.parentId),
+    imageKey: document.imageKey ?? document.imageUrl ?? null,
+    sortOrder: typeof document.sortOrder === "number" ? document.sortOrder : 0,
+    isActive: document.isActive !== false,
+    createdAt,
+    updatedAt,
   }
 }
 

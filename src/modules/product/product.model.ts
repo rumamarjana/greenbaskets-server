@@ -1,5 +1,5 @@
 
-import {  Decimal128 } from "mongodb";
+import {  Decimal128, type ObjectId } from "mongodb";
 import { db } from "../../config/db.ts";
 
 export type ProductUnit =
@@ -21,7 +21,7 @@ export interface ProductPrice {
 }
 
 export interface IProduct {
-  _id?: string;
+  _id: ObjectId;
 
   storeId: string;
   categoryId: string;

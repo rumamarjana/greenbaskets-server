@@ -1,5 +1,6 @@
 import {productCollection, type IProduct} from "../product/product.model.ts";
-import { Decimal128 } from "mongodb";
+import { AppError } from "../../lib/errors.ts";
+import { Decimal128, ObjectId, type Collection } from "mongodb";
 
 
 const loadAllProducts =async(): Promise<IProduct[]> =>{
@@ -8,13 +9,33 @@ const loadAllProducts =async(): Promise<IProduct[]> =>{
 
 }
 
+const loadProductById = async (
+    productId: string,
+    collection: Pick<Collection<IProduct>, "findOne"> = productCollection,
+): Promise<IProduct> => {
+    if (!ObjectId.isValid(productId)) {
+        throw new AppError(400, "VALIDATION_ERROR", "Invalid product ID.");
+    }
+
+    const product = await collection.findOne({
+        _id: new ObjectId(productId),
+        status: "active",
+        deletedAt: null,
+    });
+    if (!product) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found.");
+    }
+    return product;
+}
+
  
 export default {
-    loadAllProducts
+    loadAllProducts,
+    loadProductById,
 }
 
 
-const fakeProducts: IProduct[] = [
+const fakeProducts: Omit<IProduct, "_id">[] = [
   {
     storeId: "676a12345678901234567891",
     categoryId: "676a12345678901234567892",

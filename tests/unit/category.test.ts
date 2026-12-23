@@ -5,7 +5,9 @@ import { ObjectId } from "mongodb"
 
 import { AppError } from "../../src/lib/errors.ts"
 import {
+  toRecord,
   type CategoryCreateData,
+  type CategoryDocument,
   type CategoryFilter,
   type CategoryRecord,
   type CategoryRepository,
@@ -355,5 +357,166 @@ test("category validation schemas reject malformed input", () => {
   assert.equal(
     listCategoriesQuerySchema.parse({ includeInactive: "true" }).includeInactive,
     true,
+  )
+})
+
+test("category image URLs are validated and persisted", async () => {
+  const valid = [
+    "https://cdn.example.com/categories/fresh-produce.jpg",
+    "http://localhost:3000/categories/fresh-produce.png",
+    "/categories/fresh-produce.png",
+    "categories/fresh-produce.png",
+  ]
+  for (const imageKey of valid) {
+    assert.equal(
+      createCategorySchema.safeParse({
+        name: "Fresh Produce",
+        slug: "fresh-produce",
+        imageKey,
+      }).success,
+      true,
+      `Expected ${imageKey} to be accepted`,
+    )
+  }
+
+  const invalid = [
+    "javascript:alert(1)",
+    "data:image/svg+xml,<svg></svg>",
+    "//evil.example.com/image.png",
+    "/../secret.png",
+    "https://",
+    "categories/fresh produce.png",
+  ]
+  for (const imageKey of invalid) {
+    assert.equal(
+      createCategorySchema.safeParse({
+        name: "Fresh Produce",
+        slug: "fresh-produce",
+        imageKey,
+      }).success,
+      false,
+      `Expected ${imageKey} to be rejected`,
+    )
+  }
+  assert.equal(
+    updateCategorySchema.safeParse({ imageKey: "javascript:alert(1)" }).success,
+    false,
+  )
+
+  const repository = createMemoryRepository()
+  const imageUrl = "https://cdn.example.com/categories/fresh-produce.jpg"
+  const created = await createCategory(
+    admin,
+    createCategorySchema.parse({
+      name: "Fresh Produce",
+      slug: "fresh-produce",
+      imageKey: imageUrl,
+    }),
+    repository,
+  )
+  assert.equal(created.imageKey, imageUrl)
+  assert.equal(repository.records[0]?.imageKey, imageUrl)
+})
+
+test("toRecord supports manually inserted categories without timestamps", () => {
+  const id = new ObjectId()
+  const record = toRecord({
+    _id: id,
+    name: "Fresh Produce",
+    slug: "fresh-produce",
+  } as CategoryDocument)
+
+  assert.deepEqual(record, {
+    id: id.toHexString(),
+    name: "Fresh Produce",
+    slug: "fresh-produce",
+    parentId: null,
+    imageKey: null,
+    sortOrder: 0,
+    isActive: true,
+    createdAt: id.getTimestamp().toISOString(),
+    updatedAt: id.getTimestamp().toISOString(),
+  })
+})
+
+test("updateCategory preserves stored image URLs when editing other fields", async () => {
+  const repository = createMemoryRepository()
+  const imageUrl = "https://images.example.com/categories/produce.png"
+  const category = await createCategory(
+    admin,
+    createCategorySchema.parse({
+      name: "Fresh Produce",
+      slug: "fresh-produce",
+      imageKey: imageUrl,
+    }),
+    repository,
+  )
+
+  const renamed = await updateCategory(
+    admin,
+    category.id,
+    { name: "Seasonal Produce" },
+    repository,
+  )
+  assert.equal(renamed.imageKey, imageUrl)
+
+  const nextUrl = "https://images.example.com/categories/seasonal.png"
+  const withNewImage = await updateCategory(
+    admin,
+    category.id,
+    { imageKey: nextUrl },
+    repository,
+  )
+  assert.equal(withNewImage.imageKey, nextUrl)
+})
+
+test("toRecord normalizes Date, string, and invalid timestamps", () => {
+  const parentId = new ObjectId()
+  const createdAt = new Date("2026-11-25T08:00:00.000Z")
+
+  const withDate = toRecord({
+    _id: new ObjectId(),
+    name: "Dairy & Eggs",
+    slug: "dairy-and-eggs",
+    parentId,
+    imageKey: "categories/dairy-and-eggs.png",
+    sortOrder: 20,
+    isActive: false,
+    createdAt,
+  } as CategoryDocument)
+  assert.equal(withDate.parentId, parentId.toHexString())
+  assert.equal(withDate.isActive, false)
+  assert.equal(withDate.createdAt, "2026-11-25T08:00:00.000Z")
+  assert.equal(withDate.updatedAt, withDate.createdAt)
+
+  const withStringTimestamps = toRecord({
+    _id: new ObjectId(),
+    name: "Bakery",
+    slug: "bakery",
+    createdAt: "2026-11-25T08:00:00Z",
+    updatedAt: "2026-11-26T09:30:00Z",
+  } as CategoryDocument)
+  assert.equal(withStringTimestamps.createdAt, "2026-11-25T08:00:00.000Z")
+  assert.equal(withStringTimestamps.updatedAt, "2026-11-26T09:30:00.000Z")
+
+  const withInvalidTimestamps = toRecord({
+    _id: new ObjectId(),
+    name: "Invalid Dates",
+    slug: "invalid-dates",
+    createdAt: "not-a-date",
+    updatedAt: new Date("invalid"),
+  } as CategoryDocument)
+  assert.match(withInvalidTimestamps.createdAt, /^\d{4}-\d{2}-\d{2}T.*Z$/)
+  assert.equal(withInvalidTimestamps.updatedAt, withInvalidTimestamps.createdAt)
+
+  const withImageUrlAlias = toRecord({
+    _id: new ObjectId(),
+    name: "Alias Image",
+    slug: "alias-image",
+    imageUrl: "https://images.example.com/categories/alias.png",
+  } as CategoryDocument)
+  assert.equal(
+    withImageUrlAlias.imageKey,
+    "https://images.example.com/categories/alias.png",
   )
 })
