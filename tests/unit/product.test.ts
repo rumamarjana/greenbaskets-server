@@ -297,11 +297,12 @@ test("productIdSchema validates 24-character hex ObjectIds", () => {
   assert.equal(productIdSchema.safeParse({ productId: "123456789012" }).success, false)
 })
 
-test("loadManagerProducts scopes results to stores owned by the authenticated manager", async () => {
+test("loadManagerProducts scopes results to the authenticated manager's assigned store", async () => {
   const storeId = new ObjectId()
   const product = makeProduct({ storeId })
   let requestedStores: unknown
   let requestedProducts: unknown
+  let requestedInventory: unknown
   const dependencies = {
     stores: {
       find: ((filter: unknown) => {
@@ -316,7 +317,10 @@ test("loadManagerProducts scopes results to stores owned by the authenticated ma
       }) as ProductDependencies["products"]["find"],
     },
     inventory: {
-      find: (() => cursor([{ productId: product._id, available: 38 }])) as ProductDependencies["inventory"]["find"],
+      find: ((filter: unknown) => {
+        requestedInventory = filter
+        return cursor([{ productId: product._id, available: 38 }])
+      }) as ProductDependencies["inventory"]["find"],
     },
   } as ProductDependencies
 
@@ -329,8 +333,12 @@ test("loadManagerProducts scopes results to stores owned by the authenticated ma
     [manager.id, manager.id],
   )
   assert.deepEqual(
-    (requestedProducts as { storeId: { $in: ObjectId[] } }).storeId.$in,
-    [storeId],
+    (requestedProducts as { storeId: { $in: Array<string | ObjectId> } }).storeId.$in,
+    [storeId.toHexString(), storeId],
+  )
+  assert.deepEqual(
+    (requestedInventory as { storeId: { $in: Array<string | ObjectId> } }).storeId.$in,
+    [storeId.toHexString(), storeId],
   )
   assert.equal(products.length, 1)
   assert.equal(products[0]?.stock, 38)
@@ -371,17 +379,80 @@ test("updateManagerProduct rejects products outside the manager's store", async 
   assert.equal(updateWasCalled, false)
 })
 
+test("manager product reads and mutations reject multiple store assignments", async () => {
+  const firstStoreId = new ObjectId()
+  const secondStoreId = new ObjectId()
+  let productReadAttempted = false
+  let productWriteAttempted = false
+  const dependencies = {
+    stores: {
+      find: (() =>
+        cursor([
+          { _id: firstStoreId, ownerId: new ObjectId(manager.id) },
+          { _id: secondStoreId, ownerId: new ObjectId(manager.id) },
+        ])) as ProductDependencies["stores"]["find"],
+    },
+    products: {
+      find: (() => {
+        productReadAttempted = true
+        return cursor([])
+      }) as ProductDependencies["products"]["find"],
+      findOne: (async () => {
+        productReadAttempted = true
+        return null
+      }) as ProductDependencies["products"]["findOne"],
+      updateOne: (async () => {
+        productWriteAttempted = true
+        return { matchedCount: 1 }
+      }) as ProductDependencies["products"]["updateOne"],
+    },
+    inventory: {
+      find: (() => cursor([])) as ProductDependencies["inventory"]["find"],
+    },
+  } as ProductDependencies
+  const productId = new ObjectId().toHexString()
+
+  for (const operation of [
+    () => productService.loadManagerProducts(manager, dependencies),
+    () =>
+      productService.updateManagerProduct(
+        manager,
+        productId,
+        validUpdate,
+        dependencies,
+      ),
+    () => productService.deleteManagerProduct(manager, productId, dependencies),
+  ]) {
+    await assert.rejects(
+      operation,
+      (error: unknown) =>
+        error instanceof AppError &&
+        error.status === 409 &&
+        error.code === "STORE_ASSIGNMENT_AMBIGUOUS",
+    )
+  }
+
+  assert.equal(productReadAttempted, false)
+  assert.equal(productWriteAttempted, false)
+})
+
 test("updateManagerProduct saves validated product fields within the owned store", async () => {
   const storeId = new ObjectId()
   const product = makeProduct({ storeId })
   let updateDocument: unknown
+  let findFilter: unknown
+  let updateFilter: unknown
   const dependencies = {
     stores: {
       find: (() => cursor([{ _id: storeId, ownerId: new ObjectId(manager.id) }])) as ProductDependencies["stores"]["find"],
     },
     products: {
-      findOne: (async () => product) as ProductDependencies["products"]["findOne"],
-      updateOne: (async (_filter: unknown, update: unknown) => {
+      findOne: (async (filter: unknown) => {
+        findFilter = filter
+        return product
+      }) as ProductDependencies["products"]["findOne"],
+      updateOne: (async (filter: unknown, update: unknown) => {
+        updateFilter = filter
         updateDocument = update
         return { matchedCount: 1 }
       }) as ProductDependencies["products"]["updateOne"],
@@ -398,6 +469,14 @@ test("updateManagerProduct saves validated product fields within the owned store
     dependencies,
   )
 
+  assert.deepEqual(
+    (findFilter as { storeId: { $in: Array<string | ObjectId> } }).storeId.$in,
+    [storeId.toHexString(), storeId],
+  )
+  assert.deepEqual(
+    (updateFilter as { storeId: { $in: Array<string | ObjectId> } }).storeId.$in,
+    [storeId.toHexString(), storeId],
+  )
   const set = (
     updateDocument as {
       $set: {
@@ -442,8 +521,8 @@ test("deleteManagerProduct archives only a product in the manager's store", asyn
   )
 
   assert.deepEqual(
-    (updateFilter as { storeId: { $in: ObjectId[] } }).storeId.$in,
-    [storeId],
+    (updateFilter as { storeId: { $in: Array<string | ObjectId> } }).storeId.$in,
+    [storeId.toHexString(), storeId],
   )
   assert.equal(
     (updateDocument as { $set: { status: string } }).$set.status,

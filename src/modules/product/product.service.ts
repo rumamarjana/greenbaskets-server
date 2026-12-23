@@ -149,14 +149,21 @@ function requireStoreManager(
       return manager;
 }
 
-async function getManagerStoreIds(
+async function getAssignedStoreId(
     manager: AuthenticatedUser,
     stores: ProductDependencies["stores"],
-): Promise<Array<ObjectId | string>> {
+): Promise<ObjectId | string | null> {
     const assignedStores = await stores
         .find({ ownerId: { $in: getIdVariants(manager.id) }, deletedAt: null })
         .toArray();
-    return assignedStores.map((store) => store._id);
+    if (assignedStores.length > 1) {
+        throw new AppError(
+            409,
+            "STORE_ASSIGNMENT_AMBIGUOUS",
+            "Multiple stores are assigned to this manager; product assignment could not be determined.",
+        );
+    }
+    return assignedStores[0]?._id ?? null;
 }
 
 function compareAtAmount(price: string, discountPercent: number): string | null {
@@ -185,24 +192,16 @@ const createManagerProduct = async (
     dependencies: ProductDependencies = defaultDependencies,
 ): Promise<string> => {
     const authenticatedManager = requireStoreManager(manager);
-    const storeIds = await getManagerStoreIds(authenticatedManager, dependencies.stores);
-    if (storeIds.length === 0) {
+    const assignedStoreId = await getAssignedStoreId(
+        authenticatedManager,
+        dependencies.stores,
+    );
+    if (assignedStoreId === null) {
         throw new AppError(
             403,
             "STORE_NOT_ASSIGNED",
             "No store is assigned to this manager.",
         );
-    }
-    if (storeIds.length > 1) {
-        throw new AppError(
-            409,
-            "STORE_ASSIGNMENT_AMBIGUOUS",
-            "Multiple stores are assigned to this manager; product assignment could not be determined.",
-        );
-    }
-    const assignedStoreId = storeIds[0];
-    if (assignedStoreId === undefined) {
-        throw new AppError(500, "STORE_ASSIGNMENT_INVALID", "Store assignment is invalid.");
     }
 
     const categoryCollection =
@@ -279,14 +278,18 @@ const loadManagerProducts = async (
     dependencies: ProductDependencies = defaultDependencies,
 ): Promise<ManagerProduct[]> => {
     const authenticatedManager = requireStoreManager(manager);
-    const storeIds = await getManagerStoreIds(authenticatedManager, dependencies.stores);
-    if (storeIds.length === 0) {
+    const storeId = await getAssignedStoreId(
+        authenticatedManager,
+        dependencies.stores,
+    );
+    if (storeId === null) {
         return [];
     }
 
+    const storeIdVariants = getIdVariants(storeId);
     const products = await dependencies.products
         .find({
-            storeId: { $in: storeIds },
+            storeId: { $in: storeIdVariants },
             status: { $in: ["active", "draft"] },
             deletedAt: null,
         })
@@ -298,7 +301,7 @@ const loadManagerProducts = async (
     const inventory = await dependencies.inventory
         .find({
             productId: { $in: products.map((product) => product._id) },
-            storeId: { $in: storeIds },
+            storeId: { $in: storeIdVariants },
         })
         .toArray();
     const stockByProductId = new Map(
@@ -334,10 +337,17 @@ const updateManagerProduct = async (
         throw new AppError(400, "VALIDATION_ERROR", "Invalid product ID.");
     }
 
-    const storeIds = await getManagerStoreIds(authenticatedManager, dependencies.stores);
+    const storeId = await getAssignedStoreId(
+        authenticatedManager,
+        dependencies.stores,
+    );
+    if (storeId === null) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found.");
+    }
+    const storeIdVariants = getIdVariants(storeId);
     const product = await dependencies.products.findOne({
         _id: new ObjectId(productId),
-        storeId: { $in: storeIds },
+        storeId: { $in: storeIdVariants },
         deletedAt: null,
     });
     if (!product) {
@@ -348,7 +358,7 @@ const updateManagerProduct = async (
     const result = await dependencies.products.updateOne(
         {
             _id: product._id,
-            storeId: { $in: storeIds },
+            storeId: { $in: storeIdVariants },
             deletedAt: null,
         },
         {
@@ -383,12 +393,19 @@ const deleteManagerProduct = async (
         throw new AppError(400, "VALIDATION_ERROR", "Invalid product ID.");
     }
 
-    const storeIds = await getManagerStoreIds(authenticatedManager, dependencies.stores);
+    const storeId = await getAssignedStoreId(
+        authenticatedManager,
+        dependencies.stores,
+    );
+    if (storeId === null) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found.");
+    }
+    const storeIdVariants = getIdVariants(storeId);
     const deletedAt = new Date();
     const result = await dependencies.products.updateOne(
         {
             _id: new ObjectId(productId),
-            storeId: { $in: storeIds },
+            storeId: { $in: storeIdVariants },
             deletedAt: null,
         },
         {
