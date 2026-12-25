@@ -11,9 +11,15 @@ import type {
   CatalogStockRepository,
 } from "../../src/modules/cart/types/cart.types.ts"
 import type { OrderRepository } from "../../src/modules/order/models/order.model.ts"
-import { createOrder } from "../../src/modules/order/services/order.service.ts"
+import {
+  createOrder,
+  getOrder,
+} from "../../src/modules/order/services/order.service.ts"
 import type { OrderRecord } from "../../src/modules/order/types/order.types.ts"
-import { createOrderSchema } from "../../src/modules/order/validation/order.validation.ts"
+import {
+  createOrderSchema,
+  orderParamsSchema,
+} from "../../src/modules/order/validation/order.validation.ts"
 
 const STORE_ID = new ObjectId().toHexString()
 const OTHER_STORE_ID = new ObjectId().toHexString()
@@ -84,6 +90,9 @@ function createMemoryOrderRepository(): OrderRepository & {
     async create(order: OrderRecord) {
       records.push(order)
       return order
+    },
+    async findById(orderId: string) {
+      return records.find((order) => order.id === orderId) ?? null
     },
   }
 }
@@ -340,5 +349,61 @@ test("createOrder derives prices from the catalog and rejects invalid catalog pr
       expectAppError(error, 422, "INVALID_CATALOG_PRICE")
       return true
     },
+  )
+})
+
+test("getOrder returns the persisted order to its owning customer", async () => {
+  const { deps } = setup()
+  const created = await createOrder(customer, makeInput(), deps)
+  const loaded = await getOrder(customer, created.id, deps)
+
+  assert.deepEqual(loaded, created)
+})
+
+test("getOrder enforces authentication, role, ownership, and existence", async () => {
+  const { deps } = setup()
+  const created = await createOrder(customer, makeInput(), deps)
+  const otherCustomer = { ...customer, id: "customer-2" }
+
+  await assert.rejects(
+    getOrder(null, created.id, deps),
+    (error: unknown) => {
+      expectAppError(error, 401, "UNAUTHORIZED")
+      return true
+    },
+  )
+  await assert.rejects(
+    getOrder(manager, created.id, deps),
+    (error: unknown) => {
+      expectAppError(error, 403, "FORBIDDEN")
+      return true
+    },
+  )
+  await assert.rejects(
+    getOrder(otherCustomer, created.id, deps),
+    (error: unknown) => {
+      expectAppError(error, 403, "FORBIDDEN")
+      return true
+    },
+  )
+  await assert.rejects(
+    getOrder(customer, new ObjectId().toHexString(), deps),
+    (error: unknown) => {
+      expectAppError(error, 404, "ORDER_NOT_FOUND")
+      return true
+    },
+  )
+})
+
+test("orderParamsSchema accepts only valid ObjectId params", () => {
+  assert.equal(
+    orderParamsSchema.safeParse({ orderId: new ObjectId().toHexString() }).success,
+    true,
+  )
+  assert.equal(orderParamsSchema.safeParse({ orderId: "not-an-id" }).success, false)
+  assert.equal(
+    orderParamsSchema.safeParse({ orderId: new ObjectId().toHexString(), extra: 1 })
+      .success,
+    false,
   )
 })

@@ -4,7 +4,7 @@ import { z } from "zod"
 const trimmedText = (min: number, max: number) =>
   z.string().trim().min(min).max(max)
 
-const objectIdSchema = z
+export const objectIdSchema = z
   .string()
   .trim()
   .refine(
@@ -74,6 +74,10 @@ export const createOrderSchema = z
     items: z.array(orderItemInputSchema).min(1).max(100),
     deliveryDetails: orderDeliveryDetailsSchema,
   })
+  .strict()
+
+export const orderParamsSchema = z
+  .object({ orderId: objectIdSchema })
   .strict()
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>

@@ -1,6 +1,10 @@
 import { Decimal128, ObjectId, type Collection, type Document } from "mongodb"
 
 import { db } from "../../../config/db.ts"
+import {
+  formatScaledDecimal,
+  parseDecimalToScaled,
+} from "../../cart/services/cart-money.ts"
 import type {
   OrderDeliveryDetails,
   OrderCustomer,
@@ -12,6 +16,7 @@ import type {
 export type OrderRepository = {
   ensureIndexes(): Promise<void>
   create(order: OrderRecord): Promise<OrderRecord>
+  findById(orderId: string): Promise<OrderRecord | null>
 }
 
 type OrderItemDocument = {
@@ -79,6 +84,59 @@ function toOrderDocument(order: OrderRecord): OrderDocument {
   }
 }
 
+function decimalToString(value: Decimal128 | string | number): string {
+  return formatScaledDecimal(parseDecimalToScaled(String(value)))
+}
+
+function toOrderRecord(document: OrderDocument): OrderRecord {
+  return {
+    id: document._id.toHexString(),
+    userId: document.userId,
+    customer: document.customer,
+    storeId:
+      document.storeId instanceof ObjectId
+        ? document.storeId.toHexString()
+        : String(document.storeId),
+    items: document.items.map((item) => ({
+      productId: item.productId.toHexString(),
+      name: item.name,
+      unit: item.unit,
+      imageKey: item.imageKey,
+      quantity: item.quantity,
+      unitPrice: {
+        amount: decimalToString(item.unitPrice),
+        currency: document.pricing.currency,
+      },
+      lineTotal: {
+        amount: decimalToString(item.lineTotal),
+        currency: document.pricing.currency,
+      },
+    })),
+    pricing: {
+      subtotal: {
+        amount: decimalToString(document.pricing.subtotal),
+        currency: document.pricing.currency,
+      },
+      total: {
+        amount: decimalToString(document.pricing.total),
+        currency: document.pricing.currency,
+      },
+      currency: document.pricing.currency,
+    },
+    deliveryDetails: document.deliveryDetails,
+    orderStatus: document.orderStatus,
+    paymentStatus: document.paymentStatus,
+    createdAt:
+      document.createdAt instanceof Date
+        ? document.createdAt.toISOString()
+        : String(document.createdAt),
+    updatedAt:
+      document.updatedAt instanceof Date
+        ? document.updatedAt.toISOString()
+        : String(document.updatedAt),
+  }
+}
+
 function getOrders(): Collection<OrderDocument> {
   return db.collection<OrderDocument>(ORDER_COLLECTION)
 }
@@ -94,5 +152,12 @@ export const orderRepository: OrderRepository = {
   async create(order: OrderRecord): Promise<OrderRecord> {
     await getOrders().insertOne(toOrderDocument(order))
     return order
+  },
+
+  async findById(orderId: string): Promise<OrderRecord | null> {
+    const document = await getOrders().findOne({
+      _id: toObjectId(orderId, "order ID"),
+    })
+    return document ? toOrderRecord(document) : null
   },
 }

@@ -184,3 +184,25 @@ export async function createOrder(
   await orders.create(order)
   return order
 }
+
+/** Returns an order only to the authenticated customer who owns it. */
+export async function getOrder(
+  caller: AuthenticatedUser | null,
+  orderId: string,
+  deps: OrderDependencies = {},
+): Promise<OrderRecord> {
+  const customer = requireCustomer(caller)
+  const { orders } = resolveDependencies(deps)
+  const order = await orders.findById(orderId)
+  if (!order) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found.")
+  }
+  if (order.userId !== customer.id) {
+    throw new AppError(
+      403,
+      "FORBIDDEN",
+      "You do not have access to this order.",
+    )
+  }
+  return order
+}
