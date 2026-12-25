@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 
 import { type NextFunction, Router } from "express"
 import SSLCommerzPayment from 'sslcommerz-lts';
+import { z } from "zod"
 import "dotenv/config"
 
 import { AppError } from "../../lib/errors.ts"
@@ -9,34 +10,46 @@ import {
   getAuthenticatedUser,
   webHeadersFromExpress,
 } from "../../lib/session.ts"
+import { parseOrThrow } from "../../lib/validation.ts"
 import { getOrder } from "../order/services/order.service.ts"
+import {
+  orderDeliveryDetailsSchema,
+  orderItemInputSchema,
+} from "../order/validation/order.validation.ts"
 import paymentController from "./payment.controller.ts"
 
 export const paymentRouter = Router();
 
+const paymentInitSchema = z
+  .object({
+    orderId: z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid orderId"),
+    items: z.array(orderItemInputSchema).min(1).max(100),
+    deliveryDetails: orderDeliveryDetailsSchema,
+  })
+  .strict()
+
 paymentRouter.get('/', paymentController.getAllPayments)
 
-paymentRouter.get('/init', async (req, res, next: NextFunction) => {
+paymentRouter.post('/init', async (req, res, next: NextFunction) => {
   try {
-    const orderId = typeof req.query.orderId === "string" ? req.query.orderId : ""
-    if (!/^[0-9a-fA-F]{24}$/.test(orderId)) {
-      throw new AppError(400, "VALIDATION_ERROR", "A valid orderId is required.")
-    }
+    const input = parseOrThrow(paymentInitSchema, req.body)
+    console.log("Payment init request:", input)
 
     const caller = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
-    const order = await getOrder(caller, orderId)
+    const order = await getOrder(caller, input.orderId)
     const country =
       order.deliveryDetails.address.country === "BD"
         ? "Bangladesh"
         : order.deliveryDetails.address.country
 
+    const clientOrigin = process.env.CLIENT_ORIGIN ?? 'http://localhost:3000'
     const data = {
       total_amount: order.pricing.total.amount,
       currency: order.pricing.currency,
       tran_id: `${order.id}${randomUUID().replace(/-/g, "").slice(0, 6)}`,
-      success_url: 'http://localhost:3030/success',
-      fail_url: 'http://localhost:3030/fail',
-      cancel_url: 'http://localhost:3030/cancel',
+      success_url: `${clientOrigin}/payments/success?orderId=${order.id}`,
+      fail_url: `${clientOrigin}/payments/failure?orderId=${order.id}`,
+      cancel_url: `${clientOrigin}/payments/cancel?orderId=${order.id}`,
       ipn_url: 'http://localhost:3030/ipn',
       shipping_method: 'Courier',
       product_name: 'Groceries',

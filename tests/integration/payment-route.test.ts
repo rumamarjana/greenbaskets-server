@@ -38,20 +38,48 @@ after(async () => {
   await disconnectFromMongoDB()
 })
 
-test("GET /payments/init requires a valid orderId and authentication", async () => {
-  const invalid = await fetch(`${baseUrl}/payments/init`)
-  assert.equal(invalid.status, 400)
-  assert.equal(
-    ((await invalid.json()) as { error: { code: string } }).error.code,
-    "VALIDATION_ERROR",
-  )
+const validBody = {
+  orderId: "676a12345678901234567899",
+  items: [{ productId: "676a12345678901234567892", quantity: 2 }],
+  deliveryDetails: {
+    address: {
+      line1: "12 Green Road",
+      city: "Dhaka",
+      postalCode: "1207",
+      country: "BD",
+    },
+    contact: {
+      name: "Fresh Shopper",
+      phone: "+8801712345678",
+    },
+  },
+}
 
-  const unauthorized = await fetch(
-    `${baseUrl}/payments/init?orderId=676a12345678901234567899`,
-  )
-  assert.equal(unauthorized.status, 401)
-  assert.equal(
-    ((await unauthorized.json()) as { error: { code: string } }).error.code,
-    "UNAUTHORIZED",
-  )
+async function postInit(body: unknown) {
+  const response = await fetch(`${baseUrl}/payments/init`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  })
+  return {
+    status: response.status,
+    body: (await response.json()) as { error?: { code: string } },
+  }
+}
+
+test("POST /payments/init validates the body and rejects client-supplied authoritative fields", async () => {
+  const missing = await postInit({})
+  assert.equal(missing.status, 400)
+  assert.equal(missing.body.error?.code, "VALIDATION_ERROR")
+
+  const forbidden = await postInit({ ...validBody, total: "1.00", paymentStatus: "paid" })
+  assert.equal(forbidden.status, 400)
+  assert.equal(forbidden.body.error?.code, "VALIDATION_ERROR")
+})
+
+test("POST /payments/init requires authentication", async () => {
+  const result = await postInit(validBody)
+
+  assert.equal(result.status, 401)
+  assert.equal(result.body.error?.code, "UNAUTHORIZED")
 })
