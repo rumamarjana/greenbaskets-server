@@ -8,7 +8,7 @@ import { toNodeHandler } from "better-auth/node"
 import router from "./routes/index.ts"
 
 const app: Express = express()
-
+app.use(express.urlencoded({ extended: true }))
 app.use(
   cors({
     origin: env.CLIENT_ORIGIN,

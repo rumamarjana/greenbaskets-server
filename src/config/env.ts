@@ -20,6 +20,9 @@ const envSchema = z.object({
       "MONGODB_URI must use mongodb:// or mongodb+srv://",
     ),
   DB_NAME: z.string().min(1).default("greenbasketDB"),
+  SSLCOMMERZ_STORE_ID: z.string().optional(),
+  SSLCOMMERZ_STORE_PASS: z.string().optional(),
+  SSLCOMMERZ_STORE_IS_LIVE: z.string().optional(),
 })
 
 const result = envSchema.safeParse(process.env)

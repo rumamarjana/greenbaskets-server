@@ -8,6 +8,7 @@ process.env.MONGODB_URI =
   "mongodb://127.0.0.1:27017/greenbasket_payment_route_test?serverSelectionTimeoutMS=100"
 
 const { disconnectFromMongoDB } = await import("../../src/config/db.ts")
+const { env } = await import("../../src/config/env.ts")
 const { errorHandler } = await import("../../src/lib/errors.ts")
 const { paymentRouter } = await import("../../src/modules/payment/payment.route.ts")
 
@@ -82,4 +83,17 @@ test("POST /payments/init requires authentication", async () => {
 
   assert.equal(result.status, 401)
   assert.equal(result.body.error?.code, "UNAUTHORIZED")
+})
+
+test("POST /payments/success redirects to the validated client origin", async () => {
+  const response = await fetch(`${baseUrl}/payments/success`, {
+    method: "POST",
+    redirect: "manual",
+  })
+
+  assert.equal(response.status, 302)
+  assert.equal(
+    response.headers.get("location"),
+    `${env.CLIENT_ORIGIN}/payments/success`,
+  )
 })
