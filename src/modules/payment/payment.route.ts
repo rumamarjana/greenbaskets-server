@@ -9,8 +9,9 @@ import {
   webHeadersFromExpress,
 } from "../../lib/session.ts"
 import { parseOrThrow } from "../../lib/validation.ts"
-import { getOrder } from "../order/services/order.service.ts"
+import { getOrder, markOrderPaid } from "../order/services/order.service.ts"
 import {
+  objectIdSchema,
   orderDeliveryDetailsSchema,
   orderItemInputSchema,
 } from "../order/validation/order.validation.ts"
@@ -106,23 +107,29 @@ paymentRouter.post('/init', async (req, res, next: NextFunction) => {
 
 
 
-paymentRouter.post('/success', async(req,res) =>{
-  // console.log('succcess on server body',req.body);
+const paymentSuccessParamsSchema = z.object({ orderId: objectIdSchema })
 
-  const {tran_id, val_id} = req.body;
+const paymentSuccessBodySchema = z.object({
+  val_id: z.string().trim().min(1),
+  tran_id: z.string().trim().min(1),
+})
 
-  const validationData = {
-    val_id
+paymentRouter.post('/success', async (req, res) => {
+  try {
+    const { orderId } = parseOrThrow(paymentSuccessParamsSchema, req.query)
+    const { val_id, tran_id } = parseOrThrow(paymentSuccessBodySchema, req.body)
+    const validationRes = await getSSLCz().validate({ val_id })
+    const isPaid =
+      (validationRes?.status === "VALID" ||
+        validationRes?.status === "VALIDATED") &&
+      validationRes?.tran_id === tran_id &&
+      (await markOrderPaid(orderId, String(validationRes?.amount ?? "")))
+
+    res.redirect(
+      `${env.CLIENT_ORIGIN}/payments/${isPaid ? "success" : "failure"}`,
+    )
+  } catch (error) {
+    console.error("Payment validation failed:", error)
+    res.redirect(`${env.CLIENT_ORIGIN}/payments/failure`)
   }
- const validationRes =await  getSSLCz().validate(validationData);
- console.log('after validation ',validationRes);
-   
-
-   if(validationData.status === 'VALID' || validationData.status === 'VALIDATED' ){
-      //paymet status update
-   }
-
-  res.redirect(`${env.CLIENT_ORIGIN}/payments/success`)
-
-
 })

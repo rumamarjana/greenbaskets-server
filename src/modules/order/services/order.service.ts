@@ -206,3 +206,24 @@ export async function getOrder(
   }
   return order
 }
+
+/**
+ * Marks an order paid after server-side gateway validation confirms the
+ * validated amount matches the authoritative stored order total.
+ */
+export async function markOrderPaid(
+  orderId: string,
+  paidAmount: string,
+  deps: OrderDependencies = {},
+): Promise<boolean> {
+  const { orders } = resolveDependencies(deps)
+  const order = await orders.findById(orderId)
+  if (
+    !order ||
+    formatScaledDecimal(parseDecimalToScaled(paidAmount)) !==
+      order.pricing.total.amount
+  ) {
+    return false
+  }
+  return orders.updatePaymentStatus(orderId, "paid")
+}

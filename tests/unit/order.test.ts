@@ -14,8 +14,12 @@ import type { OrderRepository } from "../../src/modules/order/models/order.model
 import {
   createOrder,
   getOrder,
+  markOrderPaid,
 } from "../../src/modules/order/services/order.service.ts"
-import type { OrderRecord } from "../../src/modules/order/types/order.types.ts"
+import type {
+  OrderPaymentStatus,
+  OrderRecord,
+} from "../../src/modules/order/types/order.types.ts"
 import {
   createOrderSchema,
   orderParamsSchema,
@@ -93,6 +97,12 @@ function createMemoryOrderRepository(): OrderRepository & {
     },
     async findById(orderId: string) {
       return records.find((order) => order.id === orderId) ?? null
+    },
+    async updatePaymentStatus(orderId: string, status: OrderPaymentStatus) {
+      const order = records.find((record) => record.id === orderId)
+      if (!order) return false
+      order.paymentStatus = status
+      return true
     },
   }
 }
@@ -393,6 +403,23 @@ test("getOrder enforces authentication, role, ownership, and existence", async (
       return true
     },
   )
+})
+
+test("markOrderPaid updates payment status when the validated amount matches the order total", async () => {
+  const { deps, orders } = setup()
+  const created = await createOrder(customer, makeInput(), deps)
+
+  assert.equal(await markOrderPaid(created.id, "500.00", deps), true)
+  assert.equal(orders.records[0].paymentStatus, "paid")
+})
+
+test("markOrderPaid rejects mismatched amounts and unknown orders", async () => {
+  const { deps, orders } = setup()
+  const created = await createOrder(customer, makeInput(), deps)
+
+  assert.equal(await markOrderPaid(created.id, "1.00", deps), false)
+  assert.equal(await markOrderPaid(new ObjectId().toHexString(), "500.00", deps), false)
+  assert.equal(orders.records[0].paymentStatus, "unpaid")
 })
 
 test("orderParamsSchema accepts only valid ObjectId params", () => {

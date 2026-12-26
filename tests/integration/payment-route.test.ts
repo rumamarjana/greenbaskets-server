@@ -3,6 +3,8 @@ import test, { after, before } from "node:test"
 
 import express from "express"
 
+import type { OrderRecord } from "../../src/modules/order/types/order.types.ts"
+
 // Keep Better Auth's background index creation away from any configured database.
 process.env.MONGODB_URI =
   "mongodb://127.0.0.1:27017/greenbasket_payment_route_test?serverSelectionTimeoutMS=100"
@@ -10,6 +12,10 @@ process.env.MONGODB_URI =
 const { disconnectFromMongoDB } = await import("../../src/config/db.ts")
 const { env } = await import("../../src/config/env.ts")
 const { errorHandler } = await import("../../src/lib/errors.ts")
+const { orderRepository } = await import(
+  "../../src/modules/order/models/order.model.ts"
+)
+const SSLCommerzPayment = (await import("sslcommerz-lts")).default
 const { paymentRouter } = await import("../../src/modules/payment/payment.route.ts")
 
 let baseUrl = ""
@@ -85,15 +91,80 @@ test("POST /payments/init requires authentication", async () => {
   assert.equal(result.body.error?.code, "UNAUTHORIZED")
 })
 
-test("POST /payments/success redirects to the validated client origin", async () => {
-  const response = await fetch(`${baseUrl}/payments/success`, {
+function stubPaymentValidation(validationResult: unknown, orderAmount: string) {
+  const originalValidate = SSLCommerzPayment.prototype.validate
+  const originalFindById = orderRepository.findById
+  const originalUpdatePaymentStatus = orderRepository.updatePaymentStatus
+  const updates: string[] = []
+
+  SSLCommerzPayment.prototype.validate = async () => validationResult
+  orderRepository.findById = async () =>
+    ({ pricing: { total: { amount: orderAmount } } }) as OrderRecord
+  orderRepository.updatePaymentStatus = async (_orderId: string, status: string) => {
+    updates.push(status)
+    return true
+  }
+
+  return {
+    updates,
+    restore() {
+      SSLCommerzPayment.prototype.validate = originalValidate
+      orderRepository.findById = originalFindById
+      orderRepository.updatePaymentStatus = originalUpdatePaymentStatus
+    },
+  }
+}
+
+async function postSuccess(body: unknown, orderId = validBody.orderId) {
+  return fetch(`${baseUrl}/payments/success?orderId=${orderId}`, {
     method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
     redirect: "manual",
   })
+}
 
+test("POST /payments/success validates payment, updates order status, and redirects to client success", async () => {
+  const stub = stubPaymentValidation(
+    { status: "VALIDATED", tran_id: "TRAN-1", amount: "55.75" },
+    "55.75",
+  )
+  try {
+    const response = await postSuccess({ val_id: "VAL-1", tran_id: "TRAN-1" })
+    assert.equal(response.status, 302)
+    assert.equal(
+      response.headers.get("location"),
+      `${env.CLIENT_ORIGIN}/payments/success`,
+    )
+    assert.deepEqual(stub.updates, ["paid"])
+  } finally {
+    stub.restore()
+  }
+})
+
+test("POST /payments/success redirects to client failure without updating order when validation fails", async () => {
+  const stub = stubPaymentValidation(
+    { status: "FAILED", tran_id: "TRAN-1", amount: "55.75" },
+    "55.75",
+  )
+  try {
+    const response = await postSuccess({ val_id: "VAL-1", tran_id: "TRAN-1" })
+    assert.equal(response.status, 302)
+    assert.equal(
+      response.headers.get("location"),
+      `${env.CLIENT_ORIGIN}/payments/failure`,
+    )
+    assert.deepEqual(stub.updates, [])
+  } finally {
+    stub.restore()
+  }
+})
+
+test("POST /payments/success redirects to client failure for invalid callback input", async () => {
+  const response = await postSuccess({})
   assert.equal(response.status, 302)
   assert.equal(
     response.headers.get("location"),
-    `${env.CLIENT_ORIGIN}/payments/success`,
+    `${env.CLIENT_ORIGIN}/payments/failure`,
   )
 })

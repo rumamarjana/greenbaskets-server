@@ -1,5 +1,5 @@
 export type OrderStatus = "pending"
-export type OrderPaymentStatus = "unpaid"
+export type OrderPaymentStatus = "unpaid" | "paid"
 
 export type OrderMoney = {
   amount: string
