@@ -17,6 +17,7 @@ export type OrderRepository = {
   ensureIndexes(): Promise<void>
   create(order: OrderRecord): Promise<OrderRecord>
   findById(orderId: string): Promise<OrderRecord | null>
+  findByUserId(userId: string): Promise<OrderRecord[]>
   updatePaymentStatus(orderId: string, status: OrderPaymentStatus): Promise<boolean>
 }
 
@@ -162,12 +163,20 @@ export const orderRepository: OrderRepository = {
     return document ? toOrderRecord(document) : null
   },
 
+  async findByUserId(userId: string): Promise<OrderRecord[]> {
+    const documents = await getOrders()
+      .find({ userId })
+      .sort({ createdAt: -1 })
+      .toArray()
+    return documents.map(toOrderRecord)
+  },
+
   async updatePaymentStatus(
     orderId: string,
     status: OrderPaymentStatus,
   ): Promise<boolean> {
     const result = await getOrders().updateOne(
-      { _id: toObjectId(orderId, "order ID") },
+      { _id: toObjectId(orderId, "order ID"), paymentStatus: { $ne: status } },
       { $set: { paymentStatus: status, updatedAt: new Date() } },
     )
     return result.matchedCount === 1

@@ -15,6 +15,9 @@ const { errorHandler } = await import("../../src/lib/errors.ts")
 const { orderRepository } = await import(
   "../../src/modules/order/models/order.model.ts"
 )
+const { paymentsCollection } = await import(
+  "../../src/modules/payment/payment.model.ts"
+)
 const SSLCommerzPayment = (await import("sslcommerz-lts")).default
 const { paymentRouter } = await import("../../src/modules/payment/payment.route.ts")
 
@@ -24,6 +27,7 @@ let server: ReturnType<ReturnType<typeof express>["listen"]>
 before(async () => {
   const app = express()
   app.use(express.json({ limit: "1mb" }))
+  app.use(express.urlencoded({ extended: false }))
   app.use("/payments", paymentRouter)
   app.use(errorHandler)
 
@@ -95,22 +99,48 @@ function stubPaymentValidation(validationResult: unknown, orderAmount: string) {
   const originalValidate = SSLCommerzPayment.prototype.validate
   const originalFindById = orderRepository.findById
   const originalUpdatePaymentStatus = orderRepository.updatePaymentStatus
+  const originalUpdateOne = paymentsCollection.updateOne
   const updates: string[] = []
+  const insertedPayments: Record<string, unknown>[] = []
+  let validateCalls = 0
+  let paymentStatus = "unpaid"
 
-  SSLCommerzPayment.prototype.validate = async () => validationResult
+  SSLCommerzPayment.prototype.validate = async () => {
+    validateCalls += 1
+    return validationResult
+  }
   orderRepository.findById = async () =>
-    ({ pricing: { total: { amount: orderAmount } } }) as OrderRecord
+    ({
+      pricing: { total: { amount: orderAmount } },
+      get paymentStatus() {
+        return paymentStatus
+      },
+    }) as OrderRecord
   orderRepository.updatePaymentStatus = async (_orderId: string, status: string) => {
+    if (paymentStatus === status) return false
+    paymentStatus = status
     updates.push(status)
     return true
   }
+  paymentsCollection.updateOne = (async (
+    filter: Record<string, unknown>,
+    update: { $setOnInsert: Record<string, unknown> },
+  ) => {
+    insertedPayments.push({ ...filter, ...update.$setOnInsert })
+    return { upsertedCount: 1 }
+  }) as unknown as typeof paymentsCollection.updateOne
 
   return {
     updates,
+    insertedPayments,
+    get validateCalls() {
+      return validateCalls
+    },
     restore() {
       SSLCommerzPayment.prototype.validate = originalValidate
       orderRepository.findById = originalFindById
       orderRepository.updatePaymentStatus = originalUpdatePaymentStatus
+      paymentsCollection.updateOne = originalUpdateOne
     },
   }
 }
@@ -134,9 +164,11 @@ test("POST /payments/success validates payment, updates order status, and redire
     assert.equal(response.status, 302)
     assert.equal(
       response.headers.get("location"),
-      `${env.CLIENT_ORIGIN}/payments/success`,
+      `${env.CLIENT_ORIGIN}/payments/success?orderId=${validBody.orderId}`,
     )
     assert.deepEqual(stub.updates, ["paid"])
+    assert.equal(stub.insertedPayments.length, 1)
+    assert.equal(stub.insertedPayments[0].status, "succeeded")
   } finally {
     stub.restore()
   }
@@ -152,7 +184,7 @@ test("POST /payments/success redirects to client failure without updating order 
     assert.equal(response.status, 302)
     assert.equal(
       response.headers.get("location"),
-      `${env.CLIENT_ORIGIN}/payments/failure`,
+      `${env.CLIENT_ORIGIN}/payments/failure?orderId=${validBody.orderId}`,
     )
     assert.deepEqual(stub.updates, [])
   } finally {
@@ -166,5 +198,77 @@ test("POST /payments/success redirects to client failure for invalid callback in
   assert.equal(
     response.headers.get("location"),
     `${env.CLIENT_ORIGIN}/payments/failure`,
+  )
+})
+
+async function postIpn(body: Record<string, string>) {
+  return fetch(`${baseUrl}/payments/ipn?orderId=${validBody.orderId}`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(body),
+  })
+}
+
+test("POST /payments/ipn verifies with SSLCommerz, updates order status, and ignores duplicate callbacks", async () => {
+  const stub = stubPaymentValidation(
+    { status: "VALIDATED", tran_id: "TRAN-1", amount: "55.75" },
+    "55.75",
+  )
+  try {
+    const ipnData = {
+      val_id: "VAL-1",
+      tran_id: "TRAN-1",
+      amount: "55.75",
+      currency: "BDT",
+      status: "VALIDATED",
+    }
+
+    const first = await postIpn(ipnData)
+    assert.equal(first.status, 200)
+    assert.deepEqual(await first.json(), { success: true })
+    assert.deepEqual(stub.updates, ["paid"])
+    assert.equal(stub.insertedPayments.length, 1)
+    assert.equal(stub.insertedPayments[0].orderId, validBody.orderId)
+    assert.equal(stub.insertedPayments[0].status, "succeeded")
+
+    const duplicate = await postIpn(ipnData)
+    assert.equal(duplicate.status, 200)
+    assert.deepEqual(await duplicate.json(), { success: true, duplicate: true })
+    assert.equal(stub.validateCalls, 1)
+    assert.deepEqual(stub.updates, ["paid"])
+    assert.equal(stub.insertedPayments.length, 1)
+  } finally {
+    stub.restore()
+  }
+})
+
+test("POST /payments/ipn does not update order status when verification fails", async () => {
+  const stub = stubPaymentValidation(
+    { status: "FAILED", tran_id: "TRAN-1", amount: "55.75" },
+    "55.75",
+  )
+  try {
+    const response = await postIpn({
+      val_id: "VAL-1",
+      tran_id: "TRAN-1",
+      amount: "55.75",
+      currency: "BDT",
+      status: "FAILED",
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { success: false })
+    assert.deepEqual(stub.updates, [])
+    assert.equal(stub.insertedPayments.length, 0)
+  } finally {
+    stub.restore()
+  }
+})
+
+test("POST /payments/ipn rejects invalid IPN data", async () => {
+  const response = await postIpn({ val_id: "VAL-1" })
+  assert.equal(response.status, 400)
+  assert.equal(
+    ((await response.json()) as { error: { code: string } }).error.code,
+    "VALIDATION_ERROR",
   )
 })

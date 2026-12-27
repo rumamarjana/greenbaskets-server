@@ -9,7 +9,10 @@ import {
   webHeadersFromExpress,
 } from "../../lib/session.ts"
 import { parseOrThrow } from "../../lib/validation.ts"
-import { getOrder, markOrderPaid } from "../order/services/order.service.ts"
+import {
+  getOrder,
+  isOrderPaid,
+} from "../order/services/order.service.ts"
 import {
   objectIdSchema,
   orderDeliveryDetailsSchema,
@@ -61,7 +64,7 @@ paymentRouter.post('/init', async (req, res, next: NextFunction) => {
       success_url: `${env.BETTER_AUTH_URL}/api/v1/payments/success?orderId=${order.id}`,
       fail_url: `${env.BETTER_AUTH_URL}/api/v1/payments/failure?orderId=${order.id}`,
       cancel_url: `${env.BETTER_AUTH_URL}/api/v1/payments/cancel?orderId=${order.id}`,
-      ipn_url: 'http://localhost:3030/ipn',
+      ipn_url: `${env.BETTER_AUTH_URL}/api/v1/payments/ipn?orderId=${order.id}`,
       shipping_method: 'Courier',
       product_name: 'Groceries',
       product_category: 'Grocery',
@@ -118,18 +121,73 @@ paymentRouter.post('/success', async (req, res) => {
   try {
     const { orderId } = parseOrThrow(paymentSuccessParamsSchema, req.query)
     const { val_id, tran_id } = parseOrThrow(paymentSuccessBodySchema, req.body)
+    if (await isOrderPaid(orderId)) {
+      res.redirect(
+        `${env.CLIENT_ORIGIN}/payments/success?orderId=${encodeURIComponent(orderId)}`,
+      )
+      return
+    }
+
     const validationRes = await getSSLCz().validate({ val_id })
     const isPaid =
       (validationRes?.status === "VALID" ||
         validationRes?.status === "VALIDATED") &&
       validationRes?.tran_id === tran_id &&
-      (await markOrderPaid(orderId, String(validationRes?.amount ?? "")))
+      (await paymentService.confirmPayment({
+        orderId,
+        tranId: tran_id,
+        valId: String(validationRes?.val_id ?? val_id),
+        amount: String(validationRes?.amount ?? ""),
+        currency: String(validationRes?.currency ?? ""),
+      }))
 
     res.redirect(
-      `${env.CLIENT_ORIGIN}/payments/${isPaid ? "success" : "failure"}`,
+      `${env.CLIENT_ORIGIN}/payments/${isPaid ? "success" : "failure"}?orderId=${encodeURIComponent(orderId)}`,
     )
   } catch (error) {
     console.error("Payment validation failed:", error)
     res.redirect(`${env.CLIENT_ORIGIN}/payments/failure`)
+  }
+})
+
+const paymentIpnParamsSchema = z.object({ orderId: objectIdSchema })
+
+const paymentIpnBodySchema = z.object({
+  val_id: z.string().trim().min(1),
+  tran_id: z.string().trim().min(1),
+  amount: z.string().trim().min(1),
+  currency: z.string().trim().min(1),
+  status: z.string().trim().min(1),
+})
+
+paymentRouter.post('/ipn', async (req, res, next: NextFunction) => {
+  try {
+    const { orderId } = parseOrThrow(paymentIpnParamsSchema, req.query)
+    const { val_id, tran_id } = parseOrThrow(paymentIpnBodySchema, req.body)
+
+    if (await isOrderPaid(orderId)) {
+      res.send({ success: true, duplicate: true })
+      return
+    }
+
+    const validationRes = await getSSLCz().validate({ val_id })
+    const isVerified =
+      (validationRes?.status === "VALID" ||
+        validationRes?.status === "VALIDATED") &&
+      validationRes?.tran_id === tran_id
+
+    const isPaid = isVerified
+      ? await paymentService.confirmPayment({
+          orderId,
+          tranId: tran_id,
+          valId: String(validationRes?.val_id ?? val_id),
+          amount: String(validationRes?.amount ?? ""),
+          currency: String(validationRes?.currency ?? ""),
+        })
+      : false
+
+    res.send({ success: isPaid })
+  } catch (error) {
+    next(error)
   }
 })

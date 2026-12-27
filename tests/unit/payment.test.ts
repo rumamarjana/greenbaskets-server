@@ -1,8 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
+import { Decimal128 } from "mongodb"
+
 import { AppError } from "../../src/lib/errors.ts"
+import { orderRepository } from "../../src/modules/order/models/order.model.ts"
 import paymentService from "../../src/modules/payment/payment.service.ts"
+import { paymentsCollection } from "../../src/modules/payment/payment.model.ts"
 import type { OrderRecord } from "../../src/modules/order/types/order.types.ts"
 
 const ORDER_ID = "676a12345678901234567899"
@@ -83,5 +87,83 @@ test("createTransactionId returns a distinct UUID on every call", () => {
   assert.equal(ids.size, 100)
   for (const id of ids) {
     assert.match(id, uuidPattern)
+  }
+})
+
+function stubPaymentPersistence(order: OrderRecord) {
+  const originalFindById = orderRepository.findById
+  const originalUpdatePaymentStatus = orderRepository.updatePaymentStatus
+  const originalUpdateOne = paymentsCollection.updateOne
+  const inserted: { filter: Record<string, unknown>; setOnInsert: Record<string, unknown> }[] = []
+
+  orderRepository.findById = async () => order
+  orderRepository.updatePaymentStatus = async (_orderId, status) => {
+    order.paymentStatus = status
+    return true
+  }
+  paymentsCollection.updateOne = (async (
+    filter: Record<string, unknown>,
+    update: { $setOnInsert: Record<string, unknown> },
+  ) => {
+    inserted.push({ filter, setOnInsert: update.$setOnInsert })
+    return { upsertedCount: 1 }
+  }) as unknown as typeof paymentsCollection.updateOne
+
+  return {
+    inserted,
+    restore() {
+      orderRepository.findById = originalFindById
+      orderRepository.updatePaymentStatus = originalUpdatePaymentStatus
+      paymentsCollection.updateOne = originalUpdateOne
+    },
+  }
+}
+
+test("confirmPayment marks the order paid and inserts a succeeded payment record", async () => {
+  const order = makeOrder()
+  order.pricing.total.amount = "55.75"
+  const stub = stubPaymentPersistence(order)
+  try {
+    const confirmed = await paymentService.confirmPayment({
+      orderId: ORDER_ID,
+      tranId: "TRAN-1",
+      valId: "VAL-1",
+      amount: "55.75",
+      currency: "BDT",
+    })
+
+    assert.equal(confirmed, true)
+    assert.equal(order.paymentStatus, "paid")
+    assert.equal(stub.inserted.length, 1)
+    assert.deepEqual(stub.inserted[0].filter, { _id: "TRAN-1" })
+    assert.equal(stub.inserted[0].setOnInsert.orderId, ORDER_ID)
+    assert.equal(stub.inserted[0].setOnInsert.status, "succeeded")
+    assert.equal(stub.inserted[0].setOnInsert.currency, "BDT")
+    assert.equal(
+      (stub.inserted[0].setOnInsert.amount as Decimal128).toString(),
+      "55.75",
+    )
+  } finally {
+    stub.restore()
+  }
+})
+
+test("confirmPayment does not insert a payment record when the amount mismatches", async () => {
+  const order = makeOrder()
+  const stub = stubPaymentPersistence(order)
+  try {
+    const confirmed = await paymentService.confirmPayment({
+      orderId: ORDER_ID,
+      tranId: "TRAN-1",
+      valId: "VAL-1",
+      amount: "1.00",
+      currency: "BDT",
+    })
+
+    assert.equal(confirmed, false)
+    assert.equal(order.paymentStatus, "unpaid")
+    assert.equal(stub.inserted.length, 0)
+  } finally {
+    stub.restore()
   }
 })

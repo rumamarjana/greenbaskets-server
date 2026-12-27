@@ -13,6 +13,7 @@ import type {
 import type { OrderRepository } from "../../src/modules/order/models/order.model.ts"
 import {
   createOrder,
+  getCustomerOrders,
   getOrder,
   markOrderPaid,
 } from "../../src/modules/order/services/order.service.ts"
@@ -98,9 +99,12 @@ function createMemoryOrderRepository(): OrderRepository & {
     async findById(orderId: string) {
       return records.find((order) => order.id === orderId) ?? null
     },
+    async findByUserId(userId: string) {
+      return records.filter((order) => order.userId === userId)
+    },
     async updatePaymentStatus(orderId: string, status: OrderPaymentStatus) {
       const order = records.find((record) => record.id === orderId)
-      if (!order) return false
+      if (!order || order.paymentStatus === status) return false
       order.paymentStatus = status
       return true
     },
@@ -405,12 +409,46 @@ test("getOrder enforces authentication, role, ownership, and existence", async (
   )
 })
 
+test("getCustomerOrders returns only the authenticated customer's orders", async () => {
+  const { deps } = setup()
+  const created = await createOrder(customer, makeInput(), deps)
+  const otherCustomer: AuthenticatedUser = {
+    ...customer,
+    id: "customer-2",
+  }
+  await createOrder(otherCustomer, makeInput(), deps)
+
+  const orders = await getCustomerOrders(customer, deps)
+  assert.equal(orders.length, 1)
+  assert.equal(orders[0]?.id, created.id)
+  assert.equal(orders[0]?.userId, customer.id)
+})
+
+test("getCustomerOrders requires an authenticated customer", async () => {
+  const { deps } = setup()
+  await assert.rejects(
+    getCustomerOrders(null, deps),
+    (error: unknown) => {
+      expectAppError(error, 401, "UNAUTHORIZED")
+      return true
+    },
+  )
+  await assert.rejects(
+    getCustomerOrders(manager, deps),
+    (error: unknown) => {
+      expectAppError(error, 403, "FORBIDDEN")
+      return true
+    },
+  )
+})
+
 test("markOrderPaid updates payment status when the validated amount matches the order total", async () => {
   const { deps, orders } = setup()
   const created = await createOrder(customer, makeInput(), deps)
 
   assert.equal(await markOrderPaid(created.id, "500.00", deps), true)
   assert.equal(orders.records[0].paymentStatus, "paid")
+  assert.equal(await markOrderPaid(created.id, "500.00", deps), false)
 })
 
 test("markOrderPaid rejects mismatched amounts and unknown orders", async () => {

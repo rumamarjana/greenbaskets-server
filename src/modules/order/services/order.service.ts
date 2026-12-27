@@ -185,6 +185,16 @@ export async function createOrder(
   return order
 }
 
+/** Returns all orders belonging to the authenticated customer. */
+export async function getCustomerOrders(
+  caller: AuthenticatedUser | null,
+  deps: OrderDependencies = {},
+): Promise<OrderRecord[]> {
+  const customer = requireCustomer(caller)
+  const { orders } = resolveDependencies(deps)
+  return orders.findByUserId(customer.id)
+}
+
 /** Returns an order only to the authenticated customer who owns it. */
 export async function getOrder(
   caller: AuthenticatedUser | null,
@@ -220,10 +230,21 @@ export async function markOrderPaid(
   const order = await orders.findById(orderId)
   if (
     !order ||
+    order.paymentStatus === "paid" ||
     formatScaledDecimal(parseDecimalToScaled(paidAmount)) !==
       order.pricing.total.amount
   ) {
     return false
   }
   return orders.updatePaymentStatus(orderId, "paid")
+}
+
+/** Idempotency guard for gateway callbacks: true once an order is already paid. */
+export async function isOrderPaid(
+  orderId: string,
+  deps: OrderDependencies = {},
+): Promise<boolean> {
+  const { orders } = resolveDependencies(deps)
+  const order = await orders.findById(orderId)
+  return order?.paymentStatus === "paid"
 }

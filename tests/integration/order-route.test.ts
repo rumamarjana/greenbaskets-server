@@ -89,6 +89,15 @@ test("POST /orders requires authentication", async () => {
   assert.equal(result.body.error?.code, "UNAUTHORIZED")
 })
 
+test("GET /orders requires authentication", async () => {
+  const response = await fetch(`${baseUrl}/orders`)
+  assert.equal(response.status, 401)
+  assert.equal(
+    ((await response.json()) as { error: { code: string } }).error.code,
+    "UNAUTHORIZED",
+  )
+})
+
 test("GET /orders/:orderId requires authentication and validates the orderId", async () => {
   const unauthorized = await fetch(`${baseUrl}/orders/${new ObjectId().toHexString()}`)
   assert.equal(unauthorized.status, 401)
