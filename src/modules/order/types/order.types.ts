@@ -1,4 +1,14 @@
-export type OrderStatus = "pending"
+export type OrderStatus =
+  | "pending"
+  | "processing"
+  | "ready_for_delivery"
+  | "delivered"
+  | "cancelled"
+  | "confirmed"
+  | "accepted"
+  | "preparing"
+  | "ready"
+  | "out_for_delivery"
 export type OrderPaymentStatus = "unpaid" | "paid"
 
 export type OrderMoney = {

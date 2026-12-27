@@ -1,5 +1,6 @@
-import { ObjectId } from "mongodb"
+import { ObjectId, type Collection, type Document } from "mongodb"
 
+import { db } from "../../../config/db.ts"
 import { AppError } from "../../../lib/errors.ts"
 import { requireRole } from "../../auth/services/role-authorization.ts"
 import type { AuthenticatedUser } from "../../auth/types/auth.types.ts"
@@ -23,11 +24,38 @@ import type {
   OrderItem,
   OrderRecord,
 } from "../types/order.types.ts"
-import type { CreateOrderInput } from "../validation/order.validation.ts"
+import type {
+  CreateOrderInput,
+  ManagerOrderStatus,
+  UpdateOrderStatusInput,
+} from "../validation/order.validation.ts"
+
+type StoreLookupDocument = Document & {
+  _id: ObjectId | string
+  ownerId: ObjectId | string
+  deletedAt?: Date | string | null
+}
 
 export type OrderDependencies = {
   orderRepository?: OrderRepository
   catalog?: CatalogStockRepository
+  stores?: Pick<Collection<StoreLookupDocument>, "find">
+}
+
+export type ManagerOrderDependencies = {
+  orderRepository?: OrderRepository
+  stores?: Pick<Collection<StoreLookupDocument>, "find">
+}
+
+const ALLOWED_ORDER_STATUS_TRANSITIONS: Record<
+  ManagerOrderStatus,
+  readonly ManagerOrderStatus[]
+> = {
+  pending: ["processing", "cancelled"],
+  processing: ["ready_for_delivery", "cancelled"],
+  ready_for_delivery: ["delivered", "cancelled"],
+  delivered: [],
+  cancelled: [],
 }
 
 function requireCustomer(caller: AuthenticatedUser | null): AuthenticatedUser {
@@ -36,6 +64,56 @@ function requireCustomer(caller: AuthenticatedUser | null): AuthenticatedUser {
     throw new AppError(401, "UNAUTHORIZED", "Authentication required.")
   }
   return caller
+}
+
+function requireStoreManager(caller: AuthenticatedUser | null): AuthenticatedUser {
+  requireRole(caller?.role ?? null, ["STORE_MANAGER"])
+  if (!caller) {
+    throw new AppError(401, "UNAUTHORIZED", "Authentication required.")
+  }
+  return caller
+}
+
+function idVariants(id: ObjectId | string): Array<ObjectId | string> {
+  const value = id instanceof ObjectId ? id.toHexString() : id
+  return ObjectId.isValid(value)
+    ? [value, new ObjectId(value)]
+    : [value]
+}
+
+async function resolveManagerStoreId(
+  managerId: string,
+  stores: Pick<Collection<StoreLookupDocument>, "find">,
+): Promise<string> {
+  const assigned = await stores
+    .find({ ownerId: { $in: idVariants(managerId) }, deletedAt: null })
+    .toArray()
+
+  if (assigned.length > 1) {
+    throw new AppError(
+      409,
+      "STORE_ASSIGNMENT_AMBIGUOUS",
+      "Multiple stores are assigned to this manager; order access could not be determined.",
+    )
+  }
+  const store = assigned[0]
+  if (!store) {
+    throw new AppError(
+      403,
+      "STORE_NOT_ASSIGNED",
+      "No store is assigned to this manager.",
+    )
+  }
+  return store._id instanceof ObjectId
+    ? store._id.toHexString()
+    : String(store._id)
+}
+
+function assertOrderBelongsToStore(order: OrderRecord, storeId: string): void {
+  const variants = idVariants(storeId).map((value) => String(value))
+  if (!variants.includes(order.storeId)) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found.")
+  }
 }
 
 function resolveDependencies(deps: OrderDependencies): {
@@ -247,4 +325,83 @@ export async function isOrderPaid(
   const { orders } = resolveDependencies(deps)
   const order = await orders.findById(orderId)
   return order?.paymentStatus === "paid"
+}
+
+/** Returns all orders belonging to the authenticated manager's assigned store. */
+export async function getManagerOrders(
+  caller: AuthenticatedUser | null,
+  deps: ManagerOrderDependencies = {},
+): Promise<OrderRecord[]> {
+  const manager = requireStoreManager(caller)
+  const orders = deps.orderRepository ?? defaultOrderRepository
+  const stores =
+    deps.stores ?? db.collection<StoreLookupDocument>("stores")
+  const storeId = await resolveManagerStoreId(manager.id, stores)
+  return orders.findByStoreId(storeId)
+}
+
+/** Returns a store order's full details only to its owning store's manager. */
+export async function getManagerOrder(
+  caller: AuthenticatedUser | null,
+  orderId: string,
+  deps: ManagerOrderDependencies = {},
+): Promise<OrderRecord> {
+  const manager = requireStoreManager(caller)
+  const orders = deps.orderRepository ?? defaultOrderRepository
+  const stores =
+    deps.stores ?? db.collection<StoreLookupDocument>("stores")
+  const storeId = await resolveManagerStoreId(manager.id, stores)
+
+  const order = await orders.findById(orderId)
+  if (!order) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found.")
+  }
+  assertOrderBelongsToStore(order, storeId)
+  return order
+}
+
+/** Advances an order's status with ownership, transition, and payment checks. */
+export async function updateManagerOrderStatus(
+  caller: AuthenticatedUser | null,
+  orderId: string,
+  input: UpdateOrderStatusInput,
+  deps: ManagerOrderDependencies = {},
+): Promise<OrderRecord> {
+  const manager = requireStoreManager(caller)
+  const orders = deps.orderRepository ?? defaultOrderRepository
+  const stores =
+    deps.stores ?? db.collection<StoreLookupDocument>("stores")
+  const storeId = await resolveManagerStoreId(manager.id, stores)
+
+  const order = await orders.findById(orderId)
+  if (!order) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found.")
+  }
+  assertOrderBelongsToStore(order, storeId)
+
+  const currentStatus = (
+    ALLOWED_ORDER_STATUS_TRANSITIONS[order.orderStatus as ManagerOrderStatus]
+      ? order.orderStatus
+      : "pending"
+  ) as ManagerOrderStatus
+  if (!ALLOWED_ORDER_STATUS_TRANSITIONS[currentStatus].includes(input.orderStatus)) {
+    throw new AppError(
+      409,
+      "INVALID_STATUS_TRANSITION",
+      `Cannot change order status from ${currentStatus} to ${input.orderStatus}.`,
+    )
+  }
+  if (input.orderStatus === "delivered" && order.paymentStatus !== "paid") {
+    throw new AppError(
+      422,
+      "PAYMENT_REQUIRED",
+      "Only paid orders can be marked as delivered.",
+    )
+  }
+
+  const updated = await orders.updateOrderStatus(orderId, input.orderStatus)
+  if (!updated) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found.")
+  }
+  return updated
 }

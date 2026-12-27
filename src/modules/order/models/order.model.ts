@@ -1,4 +1,10 @@
-import { Decimal128, ObjectId, type Collection, type Document } from "mongodb"
+import {
+  Decimal128,
+  ObjectId,
+  type Collection,
+  type Document,
+  type Filter,
+} from "mongodb"
 
 import { db } from "../../../config/db.ts"
 import {
@@ -18,7 +24,9 @@ export type OrderRepository = {
   create(order: OrderRecord): Promise<OrderRecord>
   findById(orderId: string): Promise<OrderRecord | null>
   findByUserId(userId: string): Promise<OrderRecord[]>
+  findByStoreId(storeId: string): Promise<OrderRecord[]>
   updatePaymentStatus(orderId: string, status: OrderPaymentStatus): Promise<boolean>
+  updateOrderStatus(orderId: string, status: OrderStatus): Promise<OrderRecord | null>
 }
 
 type OrderItemDocument = {
@@ -171,6 +179,20 @@ export const orderRepository: OrderRepository = {
     return documents.map(toOrderRecord)
   },
 
+  async findByStoreId(storeId: string): Promise<OrderRecord[]> {
+    const storeIds = ObjectId.isValid(storeId)
+      ? [new ObjectId(storeId), storeId]
+      : [storeId]
+    const filter: Filter<OrderDocument> = {
+      storeId: { $in: storeIds } as unknown as ObjectId[],
+    }
+    const documents = await getOrders()
+      .find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .toArray()
+    return documents.map(toOrderRecord)
+  },
+
   async updatePaymentStatus(
     orderId: string,
     status: OrderPaymentStatus,
@@ -180,5 +202,17 @@ export const orderRepository: OrderRepository = {
       { $set: { paymentStatus: status, updatedAt: new Date() } },
     )
     return result.matchedCount === 1
+  },
+
+  async updateOrderStatus(
+    orderId: string,
+    status: OrderStatus,
+  ): Promise<OrderRecord | null> {
+    const document = await getOrders().findOneAndUpdate(
+      { _id: toObjectId(orderId, "order ID") },
+      { $set: { orderStatus: status, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    )
+    return document ? toOrderRecord(document) : null
   },
 }

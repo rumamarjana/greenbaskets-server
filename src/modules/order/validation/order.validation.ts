@@ -80,4 +80,21 @@ export const orderParamsSchema = z
   .object({ orderId: objectIdSchema })
   .strict()
 
+/** Statuses a store manager may transition an order to, matching the dashboard design. */
+export const MANAGER_ORDER_STATUSES = [
+  "pending",
+  "processing",
+  "ready_for_delivery",
+  "delivered",
+  "cancelled",
+] as const
+export type ManagerOrderStatus = (typeof MANAGER_ORDER_STATUSES)[number]
+
+export const updateOrderStatusSchema = z
+  .object({ orderStatus: z.enum(MANAGER_ORDER_STATUSES) })
+  .strict()
+
+export const managerQuerySchema = z.object({}).strict()
+
 export type CreateOrderInput = z.infer<typeof createOrderSchema>
+export type UpdateOrderStatusInput = z.infer<typeof updateOrderStatusSchema>
