@@ -2,12 +2,16 @@ import { randomUUID } from "node:crypto"
 
 import { Decimal128 } from "mongodb"
 
+import { requireRole } from "../auth/services/role-authorization.ts"
+import type { AuthenticatedUser } from "../auth/types/auth.types.ts"
 import { formatScaledDecimal, parseDecimalToScaled } from "../cart/services/cart-money.ts"
 import { markOrderPaid } from "../order/services/order.service.ts"
 import type { OrderRecord } from "../order/types/order.types.ts"
 import { paymentsCollection } from "./payment.model.ts"
 
-const loadAllPayments = async() =>{
+/** Payment records are platform-wide revenue data; only ADMIN may list them. */
+const loadAllPayments = async(caller: AuthenticatedUser | null = null) =>{
+    requireRole(caller?.role ?? null, ["ADMIN"])
     const cursor = paymentsCollection.find();
     const result = await cursor.toArray();
     return result;

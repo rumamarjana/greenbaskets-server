@@ -4,6 +4,7 @@ import test from "node:test"
 import { Decimal128 } from "mongodb"
 
 import { AppError } from "../../src/lib/errors.ts"
+import type { AuthenticatedUser } from "../../src/modules/auth/types/auth.types.ts"
 import { orderRepository } from "../../src/modules/order/models/order.model.ts"
 import paymentService from "../../src/modules/payment/payment.service.ts"
 import { paymentsCollection } from "../../src/modules/payment/payment.model.ts"
@@ -165,5 +166,46 @@ test("confirmPayment does not insert a payment record when the amount mismatches
     assert.equal(stub.inserted.length, 0)
   } finally {
     stub.restore()
+  }
+})
+
+test("loadAllPayments requires the ADMIN role and does not query for other callers", async () => {
+  const originalFind = paymentsCollection.find
+  let findCalls = 0
+  paymentsCollection.find = (() => {
+    findCalls += 1
+    return { toArray: async () => [] }
+  }) as unknown as typeof paymentsCollection.find
+
+  const admin: AuthenticatedUser = {
+    id: "admin-1",
+    name: "Platform Admin",
+    email: "admin@example.com",
+    role: "ADMIN",
+  }
+
+  try {
+    await assert.rejects(
+      paymentService.loadAllPayments(null),
+      (error: unknown) =>
+        error instanceof AppError &&
+        error.status === 401 &&
+        error.code === "UNAUTHORIZED",
+    )
+    for (const role of ["CUSTOMER", "STORE_MANAGER", "DELIVERY_PERSON"] as const) {
+      await assert.rejects(
+        paymentService.loadAllPayments({ ...admin, role }),
+        (error: unknown) =>
+          error instanceof AppError &&
+          error.status === 403 &&
+          error.code === "FORBIDDEN",
+      )
+    }
+    assert.equal(findCalls, 0)
+
+    assert.deepEqual(await paymentService.loadAllPayments(admin), [])
+    assert.equal(findCalls, 1)
+  } finally {
+    paymentsCollection.find = originalFind
   }
 })
