@@ -5,7 +5,14 @@ import {
   formatScaledDecimal,
   parseDecimalToScaled,
 } from "../../cart/services/cart-money.ts"
-import type { AdminMoney, AdminOrderSummary, AdminOverview } from "../types/admin.types.ts"
+import type {
+  AdminMoney,
+  AdminMonthlyPoint,
+  AdminOrderStatusCount,
+  AdminOrderSummary,
+  AdminOverview,
+  AdminTopProduct,
+} from "../types/admin.types.ts"
 
 export type AdminOverviewRepository = {
   getOverview(): Promise<AdminOverview>
@@ -19,6 +26,22 @@ const PAYMENT_COLLECTION = "payments"
 
 const DEFAULT_CURRENCY = "BDT"
 const LATEST_ORDERS_LIMIT = 5
+const TOP_PRODUCTS_LIMIT = 5
+const MONTHLY_TREND_MONTHS = 6
+const MONTH_LABELS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+]
 
 /**
  * Order statuses that represent a store-confirmed or further fulfilled order.
@@ -47,16 +70,49 @@ function facetScalar(facet: string, field: string): Document {
   }
 }
 
+/** Net captured amount of a payment after completed refunds. */
+function netPaymentAmountExpression(): Document {
+  return {
+    $subtract: [
+      { $ifNull: ["$amount", 0] },
+      {
+        $ifNull: [
+          {
+            $sum: {
+              $map: {
+                input: {
+                  $filter: {
+                    input: { $ifNull: ["$refunds", []] },
+                    as: "refund",
+                    cond: {
+                      $in: [
+                        { $ifNull: ["$$refund.status", "succeeded"] },
+                        COMPLETED_REFUND_STATUSES,
+                      ],
+                    },
+                  },
+                },
+                as: "refund",
+                in: { $ifNull: ["$$refund.amount", 0] },
+              },
+            },
+          },
+          0,
+        ],
+      },
+    ],
+  }
+}
+
 /**
  * Single collectionless aggregation pipeline that computes all admin overview
- * metrics and the latest five orders in one round-trip. Each branch starts from
- * one synthetic document so empty collections still produce a complete result.
+ * metrics, charts, and the latest five orders in one round-trip. Each branch
+ * starts from one synthetic document so empty collections still produce a
+ * complete result.
  */
 export function buildAdminOverviewPipeline(): Document[] {
   const countLookup = (from: string, pipeline: Document[]) => [
-    {
-      $lookup: { from, pipeline, as: "result" },
-    },
+    { $lookup: { from, pipeline, as: "result" } },
     { $unwind: "$result" },
     { $replaceRoot: { newRoot: "$result" } },
   ]
@@ -140,41 +196,7 @@ export function buildAdminOverviewPipeline(): Document[] {
                   $project: {
                     _id: 0,
                     currency: { $ifNull: ["$currency", DEFAULT_CURRENCY] },
-                    netAmount: {
-                      $subtract: [
-                        { $ifNull: ["$amount", 0] },
-                        {
-                          $ifNull: [
-                            {
-                              $sum: {
-                                $map: {
-                                  input: {
-                                    $filter: {
-                                      input: { $ifNull: ["$refunds", []] },
-                                      as: "refund",
-                                      cond: {
-                                        $in: [
-                                          {
-                                            $ifNull: [
-                                              "$$refund.status",
-                                              "succeeded",
-                                            ],
-                                          },
-                                          COMPLETED_REFUND_STATUSES,
-                                        ],
-                                      },
-                                    },
-                                  },
-                                  as: "refund",
-                                  in: { $ifNull: ["$$refund.amount", 0] },
-                                },
-                              },
-                            },
-                            0,
-                          ],
-                        },
-                      ],
-                    },
+                    netAmount: netPaymentAmountExpression(),
                   },
                 },
                 { $group: { _id: "$currency", amount: { $sum: "$netAmount" } } },
@@ -190,6 +212,150 @@ export function buildAdminOverviewPipeline(): Document[] {
               primary: { $arrayElemAt: ["$rows", 0] },
             },
           },
+        ],
+        monthlyRevenue: [
+          {
+            $lookup: {
+              from: PAYMENT_COLLECTION,
+              pipeline: [
+                {
+                  $match: {
+                    status: { $in: SUCCESSFUL_PAYMENT_STATUSES },
+                    $or: [
+                      { capturedAt: { $type: "date" } },
+                      { createdAt: { $type: "date" } },
+                    ],
+                  },
+                },
+                {
+                  $project: {
+                    _id: 0,
+                    month: {
+                      $dateToString: {
+                        format: "%Y-%m",
+                        date: { $ifNull: ["$capturedAt", "$createdAt"] },
+                      },
+                    },
+                    currency: { $ifNull: ["$currency", DEFAULT_CURRENCY] },
+                    netAmount: netPaymentAmountExpression(),
+                  },
+                },
+                {
+                  $group: {
+                    _id: { month: "$month", currency: "$currency" },
+                    amount: { $sum: "$netAmount" },
+                  },
+                },
+                {
+                  $project: {
+                    _id: 0,
+                    month: "$_id.month",
+                    currency: "$_id.currency",
+                    amount: 1,
+                  },
+                },
+              ],
+              as: "rows",
+            },
+          },
+          { $unwind: "$rows" },
+          { $replaceRoot: { newRoot: "$rows" } },
+        ],
+        monthlyOrders: [
+          {
+            $lookup: {
+              from: ORDER_COLLECTION,
+              pipeline: [
+                { $match: { createdAt: { $type: "date" } } },
+                {
+                  $group: {
+                    _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } },
+                    count: { $sum: 1 },
+                  },
+                },
+                { $project: { _id: 0, month: "$_id", count: 1 } },
+              ],
+              as: "rows",
+            },
+          },
+          { $unwind: "$rows" },
+          { $replaceRoot: { newRoot: "$rows" } },
+        ],
+        orderStatus: [
+          {
+            $lookup: {
+              from: ORDER_COLLECTION,
+              pipeline: [
+                {
+                  $group: {
+                    _id: {
+                      $cond: [
+                        {
+                          $in: [
+                            { $toLower: { $ifNull: ["$orderStatus", ""] } },
+                            CONFIRMED_ORDER_STATUSES,
+                          ],
+                        },
+                        { $toLower: { $ifNull: ["$orderStatus", "pending"] } },
+                        {
+                          $cond: [
+                            { $eq: ["$paymentStatus", "paid"] },
+                            "paid",
+                            "pending",
+                          ],
+                        },
+                      ],
+                    },
+                    count: { $sum: 1 },
+                  },
+                },
+                { $project: { _id: 0, status: "$_id", count: 1 } },
+                { $sort: { count: -1, status: 1 } },
+              ],
+              as: "rows",
+            },
+          },
+          { $unwind: "$rows" },
+          { $replaceRoot: { newRoot: "$rows" } },
+        ],
+        topProducts: [
+          {
+            $lookup: {
+              from: ORDER_COLLECTION,
+              pipeline: [
+                { $match: { items: { $type: "array" } } },
+                { $unwind: "$items" },
+                {
+                  $group: {
+                    _id: {
+                      productId: "$items.productId",
+                      name: "$items.name",
+                      currency: {
+                        $ifNull: ["$pricing.currency", DEFAULT_CURRENCY],
+                      },
+                    },
+                    unitsSold: { $sum: "$items.quantity" },
+                    revenue: { $sum: "$items.lineTotal" },
+                  },
+                },
+                { $sort: { unitsSold: -1, revenue: -1 } },
+                { $limit: TOP_PRODUCTS_LIMIT },
+                {
+                  $project: {
+                    _id: 0,
+                    productId: "$_id.productId",
+                    name: "$_id.name",
+                    currency: "$_id.currency",
+                    unitsSold: 1,
+                    revenue: 1,
+                  },
+                },
+              ],
+              as: "rows",
+            },
+          },
+          { $unwind: "$rows" },
+          { $replaceRoot: { newRoot: "$rows" } },
         ],
         latestOrders: [
           {
@@ -249,6 +415,10 @@ export function buildAdminOverviewPipeline(): Document[] {
             in: { amount: "$$row.amount", currency: "$$row._id" },
           },
         },
+        monthlyRevenue: "$monthlyRevenue",
+        monthlyOrders: "$monthlyOrders",
+        orderStatusBreakdown: "$orderStatus",
+        topProducts: "$topProducts",
         latestOrders: "$latestOrders",
       },
     },
@@ -295,6 +465,26 @@ function toMoney(value: unknown, currency: unknown): AdminMoney {
   }
 }
 
+function asDocuments(value: unknown): Document[] {
+  return Array.isArray(value)
+    ? value.filter(
+        (entry): entry is Document =>
+          Boolean(entry && typeof entry === "object"),
+      )
+    : []
+}
+
+function formatStatusLabel(raw: string): string {
+  const normalized = raw.trim().toLowerCase().replace(/[_-]+/g, " ")
+  if (!normalized) {
+    return "Pending"
+  }
+  return normalized
+    .split(" ")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ")
+}
+
 function toOrderSummary(raw: Document): AdminOrderSummary {
   const pricing =
     raw.pricing && typeof raw.pricing === "object"
@@ -335,6 +525,41 @@ function toOrderSummary(raw: Document): AdminOrderSummary {
   }
 }
 
+function buildMonthlyTrend(
+  revenueRows: Document[],
+  orderRows: Document[],
+  currency: string,
+): AdminMonthlyPoint[] {
+  const revenueByMonth = new Map<string, unknown>()
+  for (const row of revenueRows) {
+    if (typeof row.month === "string" && row.currency === currency) {
+      revenueByMonth.set(row.month, row.amount)
+    }
+  }
+  const ordersByMonth = new Map<string, number>()
+  for (const row of orderRows) {
+    if (typeof row.month === "string") {
+      ordersByMonth.set(row.month, toCount(row.count))
+    }
+  }
+
+  const now = new Date()
+  const points: AdminMonthlyPoint[] = []
+  for (let offset = MONTHLY_TREND_MONTHS - 1; offset >= 0; offset -= 1) {
+    const monthDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - offset, 1))
+    const year = monthDate.getUTCFullYear()
+    const monthIndex = monthDate.getUTCMonth()
+    const key = `${year}-${String(monthIndex + 1).padStart(2, "0")}`
+    points.push({
+      month: key,
+      label: MONTH_LABELS[monthIndex] ?? key,
+      revenue: toMoney(revenueByMonth.get(key) ?? "0.00", currency),
+      orders: ordersByMonth.get(key) ?? 0,
+    })
+  }
+  return points
+}
+
 /** Converts the aggregation output (including an empty result) to the API DTO. */
 export function mapOverviewDocument(raw: Document | undefined): AdminOverview {
   const source = raw ?? {}
@@ -343,17 +568,34 @@ export function mapOverviewDocument(raw: Document | undefined): AdminOverview {
     typeof source.successfulPaymentRevenue === "object"
       ? (source.successfulPaymentRevenue as Document)
       : {}
-  const revenueByCurrency = Array.isArray(source.revenueByCurrency)
-    ? source.revenueByCurrency
-        .filter((entry): entry is Document => Boolean(entry && typeof entry === "object"))
-        .map((entry) => toMoney(entry.amount, entry.currency))
-    : []
-  const latestOrders = Array.isArray(source.latestOrders)
-    ? source.latestOrders
-        .filter((entry): entry is Document => Boolean(entry && typeof entry === "object"))
-        .slice(0, LATEST_ORDERS_LIMIT)
-        .map(toOrderSummary)
-    : []
+  const revenueByCurrency = asDocuments(source.revenueByCurrency).map((entry) =>
+    toMoney(entry.amount, entry.currency),
+  )
+  const primaryCurrency = revenueByCurrency[0]?.currency ?? DEFAULT_CURRENCY
+  const monthlyTrend = buildMonthlyTrend(
+    asDocuments(source.monthlyRevenue),
+    asDocuments(source.monthlyOrders),
+    primaryCurrency,
+  )
+  const orderStatusBreakdown: AdminOrderStatusCount[] = asDocuments(
+    source.orderStatusBreakdown,
+  )
+    .map((entry) => ({
+      status: formatStatusLabel(typeof entry.status === "string" ? entry.status : ""),
+      count: toCount(entry.count),
+    }))
+    .filter((entry) => entry.count > 0)
+  const topProducts: AdminTopProduct[] = asDocuments(source.topProducts).map(
+    (entry) => ({
+      productId: toIdString(entry.productId),
+      name: typeof entry.name === "string" ? entry.name : "",
+      unitsSold: toCount(entry.unitsSold),
+      revenue: toMoney(entry.revenue, entry.currency),
+    }),
+  )
+  const latestOrders = asDocuments(source.latestOrders)
+    .slice(0, LATEST_ORDERS_LIMIT)
+    .map(toOrderSummary)
 
   return {
     totalUsers: toCount(source.totalUsers),
@@ -366,6 +608,9 @@ export function mapOverviewDocument(raw: Document | undefined): AdminOverview {
     successfulPaymentRevenue: toMoney(revenue.amount, revenue.currency),
     revenueByCurrency,
     latestOrders,
+    monthlyTrend,
+    orderStatusBreakdown,
+    topProducts,
   }
 }
 

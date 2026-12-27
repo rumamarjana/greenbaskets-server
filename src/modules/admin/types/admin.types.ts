@@ -26,6 +26,25 @@ export type AdminOrderSummary = {
   updatedAt: string
 }
 
+export type AdminMonthlyPoint = {
+  month: string
+  label: string
+  revenue: AdminMoney
+  orders: number
+}
+
+export type AdminOrderStatusCount = {
+  status: string
+  count: number
+}
+
+export type AdminTopProduct = {
+  productId: string
+  name: string
+  unitsSold: number
+  revenue: AdminMoney
+}
+
 export type AdminOverview = {
   totalUsers: number
   customers: number
@@ -37,4 +56,7 @@ export type AdminOverview = {
   successfulPaymentRevenue: AdminMoney
   revenueByCurrency: AdminMoney[]
   latestOrders: AdminOrderSummary[]
+  monthlyTrend: AdminMonthlyPoint[]
+  orderStatusBreakdown: AdminOrderStatusCount[]
+  topProducts: AdminTopProduct[]
 }

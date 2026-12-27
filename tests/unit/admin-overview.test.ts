@@ -35,6 +35,11 @@ function findings(lookupStage: Document): Document[] {
   return (lookupStage.$lookup as Document).pipeline as Document[]
 }
 
+function currentMonthKey(): string {
+  const now = new Date()
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`
+}
+
 test("buildAdminOverviewPipeline uses a single $documents + $facet aggregation across collections", () => {
   const pipeline = buildAdminOverviewPipeline()
 
@@ -43,9 +48,13 @@ test("buildAdminOverviewPipeline uses a single $documents + $facet aggregation a
   assert.deepEqual(Object.keys(facet).sort(), [
     "activeStores",
     "latestOrders",
+    "monthlyOrders",
+    "monthlyRevenue",
+    "orderStatus",
     "orders",
     "payments",
     "products",
+    "topProducts",
     "users",
   ])
 
@@ -57,6 +66,10 @@ test("buildAdminOverviewPipeline uses a single $documents + $facet aggregation a
   assert.deepEqual(lookups.sort(), [
     "orders",
     "orders",
+    "orders",
+    "orders",
+    "orders",
+    "payments",
     "payments",
     "products",
     "stores",
@@ -83,13 +96,35 @@ test("buildAdminOverviewPipeline uses a single $documents + $facet aggregation a
   assert.deepEqual(paymentsPipeline[0].$match, {
     status: { $in: ["succeeded", "partially_refunded"] },
   })
-  assert.deepEqual(Object.keys(paymentsPipeline[1].$project as Document).sort(), [
+  const paymentProjection = paymentsPipeline[1].$project as Document
+  assert.deepEqual(Object.keys(paymentProjection).sort(), [
+    "_id",
     "currency",
     "netAmount",
   ])
+  assert.equal(paymentProjection._id, 0)
   assert.equal(paymentsPipeline[2].$group.amount.$sum, "$netAmount")
   assert.equal(paymentsPipeline[2].$group._id, "$currency")
   assert.deepEqual(paymentsPipeline[3].$sort, { amount: -1, _id: 1 })
+
+  const monthlyRevenuePipeline = findings(facet.monthlyRevenue[0])
+  assert.deepEqual(monthlyRevenuePipeline[0].$match.status, {
+    $in: ["succeeded", "partially_refunded"],
+  })
+  assert.equal(monthlyRevenuePipeline[2].$group.amount.$sum, "$netAmount")
+
+  const monthlyOrdersPipeline = findings(facet.monthlyOrders[0])
+  assert.deepEqual(monthlyOrdersPipeline[0].$match, {
+    createdAt: { $type: "date" },
+  })
+
+  const orderStatusPipeline = findings(facet.orderStatus[0])
+  assert.equal(orderStatusPipeline[0].$group.count.$sum, 1)
+
+  const topProductsPipeline = findings(facet.topProducts[0])
+  assert.deepEqual(topProductsPipeline[1], { $unwind: "$items" })
+  assert.equal(topProductsPipeline[3].$sort.unitsSold, -1)
+  assert.equal(topProductsPipeline[4].$limit, 5)
 
   const latestOrdersPipeline = findings(facet.latestOrders[0])
   assert.deepEqual(latestOrdersPipeline[0].$sort, { createdAt: -1, _id: -1 })
@@ -119,6 +154,32 @@ test("mapOverviewDocument converts aggregation output into structured JSON", () 
     revenueByCurrency: [
       { amount: Decimal128.fromString("1234.50"), currency: "BDT" },
       { amount: Decimal128.fromString("20.00"), currency: "USD" },
+    ],
+    monthlyRevenue: [
+      {
+        month: currentMonthKey(),
+        currency: "BDT",
+        amount: Decimal128.fromString("1234.50"),
+      },
+      {
+        month: currentMonthKey(),
+        currency: "USD",
+        amount: Decimal128.fromString("20.00"),
+      },
+    ],
+    monthlyOrders: [{ month: currentMonthKey(), count: 4 }],
+    orderStatusBreakdown: [
+      { status: "paid", count: 3 },
+      { status: "pending", count: 5 },
+    ],
+    topProducts: [
+      {
+        productId: new ObjectId(),
+        name: "Organic Bananas",
+        currency: "BDT",
+        unitsSold: 12,
+        revenue: Decimal128.fromString("240.00"),
+      },
     ],
     latestOrders: [
       {
@@ -152,6 +213,42 @@ test("mapOverviewDocument converts aggregation output into structured JSON", () 
     revenueByCurrency: [
       { amount: "1234.50", currency: "BDT" },
       { amount: "20.00", currency: "USD" },
+    ],
+    monthlyTrend: [
+      ...Array.from({ length: 5 }, (_, index) => {
+        const date = new Date()
+        date.setUTCMonth(date.getUTCMonth() - (5 - index), 1)
+        return {
+          month: `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`,
+          label: new Intl.DateTimeFormat("en-US", {
+            month: "short",
+            timeZone: "UTC",
+          }).format(date),
+          revenue: { amount: "0.00", currency: "BDT" },
+          orders: 0,
+        }
+      }),
+      {
+        month: currentMonthKey(),
+        label: new Intl.DateTimeFormat("en-US", {
+          month: "short",
+          timeZone: "UTC",
+        }).format(new Date()),
+        revenue: { amount: "1234.50", currency: "BDT" },
+        orders: 4,
+      },
+    ],
+    orderStatusBreakdown: [
+      { status: "Paid", count: 3 },
+      { status: "Pending", count: 5 },
+    ],
+    topProducts: [
+      {
+        productId: overview.topProducts[0].productId,
+        name: "Organic Bananas",
+        unitsSold: 12,
+        revenue: { amount: "240.00", currency: "BDT" },
+      },
     ],
     latestOrders: [
       {
@@ -190,12 +287,31 @@ test("mapOverviewDocument handles empty and partial aggregation results", () => 
     successfulPaymentRevenue: { amount: "0.00", currency: "BDT" },
     revenueByCurrency: [],
     latestOrders: [],
+    monthlyTrend: Array.from({ length: 6 }, (_, index) => {
+      const date = new Date()
+      date.setUTCMonth(date.getUTCMonth() - (5 - index), 1)
+      return {
+        month: `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`,
+        label: new Intl.DateTimeFormat("en-US", {
+          month: "short",
+          timeZone: "UTC",
+        }).format(date),
+        revenue: { amount: "0.00", currency: "BDT" },
+        orders: 0,
+      }
+    }),
+    orderStatusBreakdown: [],
+    topProducts: [],
   })
 
   const partial = mapOverviewDocument({
     totalUsers: 1,
     latestOrders: [{ _id: new ObjectId(), pricing: {} }],
+    orderStatusBreakdown: [{ status: "out_for_delivery", count: 2 }],
   })
+  assert.deepEqual(partial.orderStatusBreakdown, [
+    { status: "Out For Delivery", count: 2 },
+  ])
   assert.equal(partial.totalUsers, 1)
   assert.equal(partial.orders, 0)
   assert.equal(partial.latestOrders.length, 1)

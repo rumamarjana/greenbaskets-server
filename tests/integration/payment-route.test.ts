@@ -272,3 +272,12 @@ test("POST /payments/ipn rejects invalid IPN data", async () => {
     "VALIDATION_ERROR",
   )
 })
+
+test("GET /payments requires authentication", async () => {
+  const response = await fetch(`${baseUrl}/payments`)
+  assert.equal(response.status, 401)
+  assert.equal(
+    ((await response.json()) as { error: { code: string } }).error.code,
+    "UNAUTHORIZED",
+  )
+})

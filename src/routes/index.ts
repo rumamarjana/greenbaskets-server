@@ -7,6 +7,7 @@ import { cartRouter } from "../modules/cart/routes/cart.route.ts";
 import { categoryRouter } from "../modules/category/routes/category.route.ts";
 import { orderRouter } from "../modules/order/routes/order.route.ts";
 import { paymentRouter } from "../modules/payment/payment.route.ts";
+import { storeDashboardRouter } from "../modules/store-dashboard/routes/store-dashboard.route.ts";
 import {productRouter} from "../modules/product/product.route.ts"
 
 const router = Router();
@@ -20,5 +21,6 @@ router.use('/products',productRouter);
 router.use('/availability', availablityRouter);
 router.use('/cart', cartRouter);
 router.use('/orders', orderRouter);
+router.use('/store-manager', storeDashboardRouter);
 
 export default router;
