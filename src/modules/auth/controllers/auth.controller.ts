@@ -7,6 +7,10 @@ import {
 import { parseOrThrow } from "../../../lib/validation.ts"
 import { resolveDashboardAccess } from "../services/auth.service.ts"
 import {
+  getOwnProfile,
+  updateOwnProfile,
+} from "../services/profile.service.ts"
+import {
   assignUserRole,
   listStoreManagers,
   listUsers,
@@ -15,8 +19,10 @@ import {
 import {
   assignRoleBodySchema,
   dashboardQuerySchema,
+  emptyRequestSchema,
   roleParamsSchema,
   statusBodySchema,
+  updateOwnProfileSchema,
 } from "../validation/auth.validation.ts"
 
 export async function getDashboardAccess(
@@ -27,6 +33,28 @@ export async function getDashboardAccess(
   const user = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
   const access = resolveDashboardAccess(user, path)
   res.json({ data: access })
+}
+
+export async function getOwnProfileHandler(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  parseOrThrow(emptyRequestSchema, req.query)
+  parseOrThrow(emptyRequestSchema, req.params)
+  parseOrThrow(emptyRequestSchema, req.body ?? {})
+  const user = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
+  res.json({ data: await getOwnProfile(user) })
+}
+
+export async function updateOwnProfileHandler(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const input = parseOrThrow(updateOwnProfileSchema, req.body)
+  parseOrThrow(emptyRequestSchema, req.query)
+  parseOrThrow(emptyRequestSchema, req.params)
+  const user = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
+  res.json({ data: await updateOwnProfile(user, input) })
 }
 
 export async function getUsers(req: Request, res: Response): Promise<void> {
