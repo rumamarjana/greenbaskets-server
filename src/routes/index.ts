@@ -2,6 +2,7 @@ import { Router } from "express";
 
 import { adminRouter } from "../modules/admin/routes/admin.route.ts";
 import { authRouter } from "../modules/auth/routes/auth.route.ts";
+import { customerDashboardRouter } from "../modules/customer-dashboard/routes/customer-dashboard.route.ts";
 import { availablityRouter } from "../modules/availability/availability.route.ts";
 import { cartRouter } from "../modules/cart/routes/cart.route.ts";
 import { categoryRouter } from "../modules/category/routes/category.route.ts";
@@ -15,6 +16,7 @@ const router = Router();
 
 router.use('/admin', adminRouter);
 router.use('/auth', authRouter);
+router.use('/customer', customerDashboardRouter);
 router.use('/categories', categoryRouter);
 router.use('/payments', paymentRouter);
 router.use('/products',productRouter);
