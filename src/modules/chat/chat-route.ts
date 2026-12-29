@@ -1,27 +1,18 @@
-import { GoogleGenAI } from "@google/genai";
-import { Router } from "express";
-import { env } from "../../config/env.ts"
+import { Router } from "express"
 
-export const chatRoute = Router();
+import {
+  createChatHistoryHandler,
+  createGeneralChatHandler,
+} from "./controllers/chat.controller.ts"
+import type { ChatRouteDependencies } from "./types/chat.types.ts"
 
-// const env = env.GEMINI_API_KEY
+export function createChatRoute(
+  dependencies: ChatRouteDependencies = {},
+): Router {
+  const router = Router()
+  router.post("/general", createGeneralChatHandler(dependencies))
+  router.get("/history", createChatHistoryHandler(dependencies))
+  return router
+}
 
-const ai = new GoogleGenAI({apiKey:env.GEMINI_API_KEY});
-
-
-chatRoute.get('/general',async(req,res) => {
-
-  const interaction =await ai.interactions.create({
-      model: env.GEMINI_AI_MODEL,
-      input:"Hello! Tell me about healthy grocery shopping."
-  })
-
-console.log(interaction.output_text);
-
-     res.send({
-        message:interaction.output_text
-     })
-})
-
-
-
+export const chatRoute = createChatRoute()
