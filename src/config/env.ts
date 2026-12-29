@@ -23,6 +23,9 @@ const envSchema = z.object({
   SSLCOMMERZ_STORE_ID: z.string().optional(),
   SSLCOMMERZ_STORE_PASS: z.string().optional(),
   SSLCOMMERZ_STORE_IS_LIVE: z.string().optional(),
+
+  GEMINI_API_KEY: z.string().min(1, "GEMINI_API_KEY is required"),
+  GEMINI_AI_MODEL: z.string().min(1, "GEMINI_AI_MODEL is required"),
 })
 
 const result = envSchema.safeParse(process.env)
