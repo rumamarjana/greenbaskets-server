@@ -48,8 +48,12 @@ const defaultDependencies: ProductDependencies = {
 };
 
 function getIdVariants(id: ObjectId | string): Array<ObjectId | string> {
-    const stringId = id instanceof ObjectId ? id.toHexString() : id;
-    return ObjectId.isValid(stringId) ? [stringId, new ObjectId(stringId)] : [stringId];
+    const stringId = (id instanceof ObjectId ? id.toHexString() : id).trim();
+    if (!/^[0-9a-fA-F]{24}$/.test(stringId)) {
+        return [stringId];
+    }
+    const normalized = stringId.toLowerCase();
+    return [normalized, new ObjectId(normalized)];
 }
 
 function getIdString(id: ObjectId | string): string {
@@ -80,15 +84,17 @@ export function buildProductPage(
 ): ProductPage {
     const totalItems = products.length;
     const totalPages = Math.ceil(totalItems / limit);
-    const start = (currentPage - 1) * limit;
+    const safePage =
+        totalPages === 0 ? 1 : Math.min(Math.max(1, currentPage), totalPages);
+    const start = (safePage - 1) * limit;
     return {
         products: products.slice(start, start + limit),
         totalItems,
         totalPages,
-        currentPage,
+        currentPage: safePage,
         limit,
-        hasNext: currentPage < totalPages,
-        hasPrevious: currentPage > 1,
+        hasNext: safePage < totalPages,
+        hasPrevious: safePage > 1,
     };
 }
 
@@ -553,6 +559,7 @@ const loadProductById = async (
  
 export default {
     loadAllProducts,
+    buildProductPage,
     loadProductById,
     loadManagerProducts,
     createManagerProduct,

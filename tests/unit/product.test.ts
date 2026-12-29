@@ -584,6 +584,42 @@ test("buildProductPage slices products and reports pagination totals", () => {
   assert.equal(empty.totalItems, 0)
   assert.equal(empty.totalPages, 0)
   assert.equal(empty.currentPage, 1)
+
+  const outOfRange = productService.buildProductPage(products, 99, 2)
+  assert.deepEqual(
+    outOfRange.products.map((product) => product.name),
+    ["Product 5"],
+  )
+  assert.equal(outOfRange.currentPage, 3)
+  assert.equal(outOfRange.hasNext, false)
+})
+
+test("loadAllProducts normalizes category and store ID variants", async () => {
+  const categoryId = "676A12345678901234567892"
+  const storeId = "676A12345678901234567891"
+  let productFilter: Record<string, unknown> | undefined
+  const dependencies = {
+    products: {
+      find: ((filter: Record<string, unknown>) => {
+        productFilter = filter
+        return { sort: () => cursor([]) }
+      }) as ProductDependencies["products"]["find"],
+    },
+    stores: { find: (() => cursor([])) as ProductDependencies["stores"]["find"] },
+    categories: { find: (() => cursor([])) as NonNullable<ProductDependencies["categories"]>["find"] },
+    inventory: { find: (() => cursor([])) as ProductDependencies["inventory"]["find"] },
+  } as ProductDependencies
+
+  await productService.loadAllProducts(
+    dependencies,
+    productListQuerySchema.parse({ categoryId, storeId }),
+  )
+  assert.deepEqual(productFilter?.categoryId, {
+    $in: [categoryId.toLowerCase(), new ObjectId(categoryId.toLowerCase())],
+  })
+  assert.deepEqual(productFilter?.storeId, {
+    $in: [storeId.toLowerCase(), new ObjectId(storeId.toLowerCase())],
+  })
 })
 
 test("loadAllProducts enriches active products with store, category, and availability", async () => {
