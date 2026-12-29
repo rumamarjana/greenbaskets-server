@@ -4,13 +4,22 @@ import { parseOrThrow } from '../../lib/validation.ts';
 import {
     productCreateSchema,
     productIdSchema,
+    productListQuerySchema,
     productUpdateSchema,
 } from './product.validation.ts';
 import productService from './product.service.ts';
 
  const getAllProduct = async (req: Request, res: Response) =>{
-   const products =await productService.loadAllProducts();
-   
+   const filters = parseOrThrow(productListQuerySchema, req.query);
+   const products = await productService.loadAllProducts(undefined, filters);
+
+   if (filters.page !== undefined || filters.limit !== undefined) {
+     res.send(
+       productService.buildProductPage(products, filters.page ?? 1, filters.limit ?? 20),
+     );
+     return;
+   }
+
     res.send({data: products});
 }
 

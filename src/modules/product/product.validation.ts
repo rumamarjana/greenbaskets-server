@@ -79,5 +79,77 @@ export const productCreateSchema = z
     }
   })
 
+const booleanQuerySchema = z
+  .enum(["true", "false"])
+  .transform((value) => value === "true")
+
+export const productListQuerySchema = z
+  .object({
+    q: z.string().trim().min(1).max(200).optional(),
+    search: z.string().trim().min(1).max(200).optional(),
+    categoryId: productIdSchema.shape.productId.optional(),
+    storeId: productIdSchema.shape.productId.optional(),
+    minPrice: productAmountSchema.optional(),
+    maxPrice: productAmountSchema.optional(),
+    available: booleanQuerySchema.optional(),
+    inStock: booleanQuerySchema.optional(),
+    availability: z.enum(["in_stock", "out_of_stock"]).optional(),
+    discounted: booleanQuerySchema.optional(),
+    discount: booleanQuerySchema.optional(),
+    sort: z.enum(["price", "price_asc", "-price", "price_desc"]).optional(),
+    page: z.coerce.number().int().min(1).max(10000).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+  })
+  .strict()
+  .superRefine((query, context) => {
+    if (
+      query.minPrice !== undefined &&
+      query.maxPrice !== undefined &&
+      Number(query.minPrice) > Number(query.maxPrice)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "minPrice must not exceed maxPrice.",
+        path: ["minPrice"],
+      })
+    }
+
+    if (query.q && query.search && query.q !== query.search) {
+      context.addIssue({
+        code: "custom",
+        message: "Conflicting search parameters.",
+        path: ["q"],
+      })
+    }
+
+    const availabilityValues = [
+      ...(query.available !== undefined ? [query.available] : []),
+      ...(query.inStock !== undefined ? [query.inStock] : []),
+      ...(query.availability !== undefined
+        ? [query.availability === "in_stock"]
+        : []),
+    ]
+    if (new Set(availabilityValues).size > 1) {
+      context.addIssue({
+        code: "custom",
+        message: "Conflicting availability filters.",
+        path: ["available"],
+      })
+    }
+
+    if (
+      query.discounted !== undefined &&
+      query.discount !== undefined &&
+      query.discounted !== query.discount
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Conflicting discount filters.",
+        path: ["discounted"],
+      })
+    }
+  })
+
 export type ProductUpdateInput = z.infer<typeof productUpdateSchema>
 export type ProductCreateInput = z.infer<typeof productCreateSchema>
+export type ProductListQuery = z.infer<typeof productListQuerySchema>

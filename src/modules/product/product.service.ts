@@ -2,9 +2,9 @@ import { db } from "../../config/db.ts";
 import { AppError } from "../../lib/errors.ts";
 import type { AuthenticatedUser } from "../auth/types/auth.types.ts";
 import { requireRole } from "../auth/services/role-authorization.ts";
-import { Decimal128, ObjectId, type Collection, type Document } from "mongodb";
+import { Decimal128, ObjectId, type Collection, type Document, type Filter } from "mongodb";
 import { productCollection, type IProduct } from "./product.model.ts";
-import type { ProductCreateInput, ProductUpdateInput } from "./product.validation.ts";
+import type { ProductCreateInput, ProductListQuery, ProductUpdateInput } from "./product.validation.ts";
 
 type StoreDocument = Document & {
     _id: ObjectId | string;
@@ -63,12 +63,118 @@ function uniqueIdVariants(ids: Array<ObjectId | string>): Array<ObjectId | strin
     );
 }
 
+export type ProductPage = {
+    products: CatalogProduct[];
+    totalItems: number;
+    totalPages: number;
+    currentPage: number;
+    limit: number;
+    hasNext: boolean;
+    hasPrevious: boolean;
+};
+
+export function buildProductPage(
+    products: CatalogProduct[],
+    currentPage: number,
+    limit: number,
+): ProductPage {
+    const totalItems = products.length;
+    const totalPages = Math.ceil(totalItems / limit);
+    const start = (currentPage - 1) * limit;
+    return {
+        products: products.slice(start, start + limit),
+        totalItems,
+        totalPages,
+        currentPage,
+        limit,
+        hasNext: currentPage < totalPages,
+        hasPrevious: currentPage > 1,
+    };
+}
+
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function resolveCatalogFilters(filters: ProductListQuery): {
+    search?: string;
+    categoryId?: string;
+    storeId?: string;
+    minPrice?: string;
+    maxPrice?: string;
+    available?: boolean;
+    discounted?: boolean;
+    sort?: ProductListQuery["sort"];
+} {
+    return {
+        search: filters.q ?? filters.search,
+        categoryId: filters.categoryId,
+        storeId: filters.storeId,
+        minPrice: filters.minPrice,
+        maxPrice: filters.maxPrice,
+        available:
+            filters.available ??
+            filters.inStock ??
+            (filters.availability !== undefined
+                ? filters.availability === "in_stock"
+                : undefined),
+        discounted: filters.discounted ?? filters.discount,
+        sort: filters.sort,
+    };
+}
+
+function priceSort(sort: ProductListQuery["sort"]): Record<string, 1 | -1> {
+    switch (sort) {
+        case "price":
+        case "price_asc":
+            return { "price.amount": 1, createdAt: -1 };
+        case "-price":
+        case "price_desc":
+            return { "price.amount": -1, createdAt: -1 };
+        default:
+            return { createdAt: -1 };
+    }
+}
+
 const loadAllProducts = async (
     dependencies: ProductDependencies = defaultDependencies,
+    filters: ProductListQuery = {},
 ): Promise<CatalogProduct[]> => {
+    const resolved = resolveCatalogFilters(filters);
+    const query: Filter<IProduct> = { status: "active", deletedAt: null };
+    if (resolved.search) {
+        query.name = { $regex: escapeRegExp(resolved.search), $options: "i" };
+    }
+    if (resolved.categoryId) {
+        query.categoryId = { $in: getIdVariants(resolved.categoryId) };
+    }
+    if (resolved.storeId) {
+        query.storeId = { $in: getIdVariants(resolved.storeId) };
+    }
+    if (resolved.minPrice !== undefined || resolved.maxPrice !== undefined) {
+        const priceRange: Record<string, Decimal128> = {};
+        if (resolved.minPrice !== undefined) {
+            priceRange.$gte = Decimal128.fromString(resolved.minPrice);
+        }
+        if (resolved.maxPrice !== undefined) {
+            priceRange.$lte = Decimal128.fromString(resolved.maxPrice);
+        }
+        query["price.amount"] = priceRange;
+    }
+    if (resolved.discounted !== undefined) {
+        query.$expr = resolved.discounted
+            ? { $gt: ["$compareAtPrice.amount", "$price.amount"] }
+            : {
+                $lte: [
+                    { $ifNull: ["$compareAtPrice.amount", 0] },
+                    "$price.amount",
+                ],
+            };
+    }
+
     const products = await dependencies.products
-        .find({ status: "active", deletedAt: null })
-        .sort({ createdAt: -1 })
+        .find(query)
+        .sort(priceSort(resolved.sort))
         .toArray();
     if (products.length === 0) {
         return [];
@@ -136,7 +242,11 @@ const loadAllProducts = async (
             categoryName: categoryNames.get(getIdString(product.categoryId)) ?? null,
             isAvailable,
         };
-    });
+    }).filter((product) =>
+        resolved.available === undefined
+            ? true
+            : product.isAvailable === resolved.available,
+    );
 }
 
 function requireStoreManager(

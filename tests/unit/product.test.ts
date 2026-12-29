@@ -11,6 +11,7 @@ import type { ProductDependencies } from "../../src/modules/product/product.serv
 import {
   productCreateSchema,
   productIdSchema,
+  productListQuerySchema,
   productUpdateSchema,
 } from "../../src/modules/product/product.validation.ts"
 
@@ -554,6 +555,37 @@ test("loadManagerProducts surfaces invalid inventory rather than reporting zero 
   )
 })
 
+test("buildProductPage slices products and reports pagination totals", () => {
+  const products = Array.from({ length: 5 }, (_, index) =>
+    makeProduct({ name: `Product ${index + 1}` }),
+  )
+
+  const secondPage = productService.buildProductPage(products, 2, 2)
+  assert.deepEqual(
+    secondPage.products.map((product) => product.name),
+    ["Product 3", "Product 4"],
+  )
+  assert.equal(secondPage.totalItems, 5)
+  assert.equal(secondPage.totalPages, 3)
+  assert.equal(secondPage.currentPage, 2)
+  assert.equal(secondPage.limit, 2)
+  assert.equal(secondPage.hasNext, true)
+  assert.equal(secondPage.hasPrevious, true)
+
+  const lastPage = productService.buildProductPage(products, 3, 2)
+  assert.deepEqual(
+    lastPage.products.map((product) => product.name),
+    ["Product 5"],
+  )
+  assert.equal(lastPage.hasNext, false)
+
+  const empty = productService.buildProductPage([], 1, 12)
+  assert.deepEqual(empty.products, [])
+  assert.equal(empty.totalItems, 0)
+  assert.equal(empty.totalPages, 0)
+  assert.equal(empty.currentPage, 1)
+})
+
 test("loadAllProducts enriches active products with store, category, and availability", async () => {
   const product = makeProduct()
   let productFilter: unknown
@@ -585,6 +617,203 @@ test("loadAllProducts enriches active products with store, category, and availab
   assert.equal(products[0]?.categoryName, "Produce")
   assert.equal(products[0]?.isAvailable, false)
   assert.equal(products[0]?.stock, undefined)
+})
+
+test("productListQuerySchema validates combined filters and rejects invalid input", () => {
+  const categoryId = "676a12345678901234567892"
+  const storeId = "676a12345678901234567891"
+  const parsed = productListQuerySchema.parse({
+    q: "  Apple  ",
+    categoryId,
+    storeId,
+    minPrice: "10.00",
+    maxPrice: "250.50",
+    available: "true",
+  })
+  assert.deepEqual(parsed, {
+    q: "Apple",
+    categoryId,
+    storeId,
+    minPrice: "10.00",
+    maxPrice: "250.50",
+    available: true,
+  })
+
+  assert.equal(productListQuerySchema.safeParse({ q: "" }).success, false)
+  assert.equal(productListQuerySchema.safeParse({ categoryId: "abc" }).success, false)
+  assert.equal(productListQuerySchema.safeParse({ storeId: "abc" }).success, false)
+  assert.equal(productListQuerySchema.safeParse({ minPrice: "-1" }).success, false)
+  assert.equal(productListQuerySchema.safeParse({ maxPrice: "1.234" }).success, false)
+  assert.equal(
+    productListQuerySchema.safeParse({ minPrice: "20.00", maxPrice: "10.00" }).success,
+    false,
+  )
+  assert.equal(productListQuerySchema.safeParse({ available: "yes" }).success, false)
+  assert.equal(
+    productListQuerySchema.safeParse({ availability: "unknown" }).success,
+    false,
+  )
+  assert.equal(
+    productListQuerySchema.safeParse({ available: "true", inStock: "false" }).success,
+    false,
+  )
+  assert.equal(
+    productListQuerySchema.safeParse({ q: "apple", search: "banana" }).success,
+    false,
+  )
+  assert.equal(productListQuerySchema.safeParse({ status: "draft" }).success, false)
+  assert.equal(productListQuerySchema.safeParse({ discounted: "true" }).success, true)
+  assert.equal(productListQuerySchema.safeParse({ discount: "false" }).success, true)
+  assert.equal(productListQuerySchema.safeParse({ discounted: "yes" }).success, false)
+  assert.equal(
+    productListQuerySchema.safeParse({ discounted: "true", discount: "false" }).success,
+    false,
+  )
+  assert.equal(productListQuerySchema.safeParse({ sort: "name_asc" }).success, false)
+  assert.equal(productListQuerySchema.parse({ sort: "price_desc" }).sort, "price_desc")
+  assert.equal(productListQuerySchema.parse({ page: "2", limit: "10" }).limit, 10)
+  assert.equal(productListQuerySchema.safeParse({ page: 0 }).success, false)
+  assert.equal(productListQuerySchema.safeParse({ limit: 101 }).success, false)
+})
+
+test("loadAllProducts combines search, category, store, price, and availability filters", async () => {
+  const categoryId = "676a12345678901234567892"
+  const storeId = "676a12345678901234567891"
+  const inStock = makeProduct({ name: "Fresh Organic Apples" })
+  const outOfStock = makeProduct({ name: "Fresh Organic Apples Too" })
+  let productFilter: Record<string, unknown> | undefined
+
+  const dependencies = {
+    products: {
+      find: ((filter: Record<string, unknown>) => {
+        productFilter = filter
+        return { sort: () => cursor([inStock, outOfStock]) }
+      }) as ProductDependencies["products"]["find"],
+    },
+    stores: {
+      find: (() => cursor([{ _id: new ObjectId(storeId), name: "Green Valley" }])) as ProductDependencies["stores"]["find"],
+    },
+    categories: {
+      find: (() => cursor([{ _id: new ObjectId(categoryId), name: "Produce" }])) as NonNullable<ProductDependencies["categories"]>["find"],
+    },
+    inventory: {
+      find: (() => cursor([
+        { productId: inStock._id, available: 5 },
+        { productId: outOfStock._id, available: 0 },
+      ])) as ProductDependencies["inventory"]["find"],
+    },
+  } as ProductDependencies
+
+  const filters = productListQuerySchema.parse({
+    q: "Apple",
+    categoryId,
+    storeId,
+    minPrice: "100.00",
+    maxPrice: "300.00",
+    available: "true",
+  })
+  const products = await productService.loadAllProducts(dependencies, filters)
+
+  assert.deepEqual(productFilter?.name, { $regex: "Apple", $options: "i" })
+  assert.deepEqual(productFilter?.categoryId, { $in: [categoryId, new ObjectId(categoryId)] })
+  assert.deepEqual(productFilter?.storeId, { $in: [storeId, new ObjectId(storeId)] })
+  const priceRange = productFilter?.["price.amount"] as {
+    $gte: Decimal128
+    $lte: Decimal128
+  }
+  assert.equal(priceRange.$gte.toString(), "100.00")
+  assert.equal(priceRange.$lte.toString(), "300.00")
+  assert.deepEqual(products.map((product) => product._id), [inStock._id])
+})
+
+test("loadAllProducts applies discount and price sort in the MongoDB query", async () => {
+  let query: Record<string, unknown> | undefined
+  let sort: Record<string, 1 | -1> | undefined
+  const dependencies = {
+    products: {
+      find: ((filter: Record<string, unknown>) => {
+        query = filter
+        return {
+          sort: ((value: Record<string, 1 | -1>) => {
+            sort = value
+            return cursor([])
+          }) as (value: Record<string, 1 | -1>) => { toArray: () => Promise<never[]> },
+        }
+      }) as ProductDependencies["products"]["find"],
+    },
+    stores: { find: (() => cursor([])) as ProductDependencies["stores"]["find"] },
+    categories: { find: (() => cursor([])) as NonNullable<ProductDependencies["categories"]>["find"] },
+    inventory: { find: (() => cursor([])) as ProductDependencies["inventory"]["find"] },
+  } as ProductDependencies
+
+  await productService.loadAllProducts(
+    dependencies,
+    productListQuerySchema.parse({ discounted: "true", sort: "price_asc" }),
+  )
+  assert.deepEqual(query?.$expr, {
+    $gt: ["$compareAtPrice.amount", "$price.amount"],
+  })
+  assert.deepEqual(sort, { "price.amount": 1, createdAt: -1 })
+
+  await productService.loadAllProducts(
+    dependencies,
+    productListQuerySchema.parse({ discount: "false", sort: "-price" }),
+  )
+  assert.deepEqual(query?.$expr, {
+    $lte: [{ $ifNull: ["$compareAtPrice.amount", 0] }, "$price.amount"],
+  })
+  assert.deepEqual(sort, { "price.amount": -1, createdAt: -1 })
+})
+
+test("loadAllProducts escapes regex characters in product name search", async () => {
+  let productFilter: Record<string, unknown> | undefined
+  const dependencies = {
+    products: {
+      find: ((filter: Record<string, unknown>) => {
+        productFilter = filter
+        return { sort: () => cursor([]) }
+      }) as ProductDependencies["products"]["find"],
+    },
+    stores: { find: (() => cursor([])) as ProductDependencies["stores"]["find"] },
+    categories: { find: (() => cursor([])) as NonNullable<ProductDependencies["categories"]>["find"] },
+    inventory: { find: (() => cursor([])) as ProductDependencies["inventory"]["find"] },
+  } as ProductDependencies
+
+  await productService.loadAllProducts(
+    dependencies,
+    productListQuerySchema.parse({ q: "a.*b" }),
+  )
+  assert.deepEqual(productFilter?.name, { $regex: "a\\.\\*b", $options: "i" })
+})
+
+test("loadAllProducts supports availability alias and out-of-stock filtering", async () => {
+  const inStock = makeProduct({ name: "Apples" })
+  const outOfStock = makeProduct({ name: "Bananas" })
+  const dependencies = {
+    products: {
+      find: (() => ({ sort: () => cursor([inStock, outOfStock]) })) as ProductDependencies["products"]["find"],
+    },
+    stores: { find: (() => cursor([])) as ProductDependencies["stores"]["find"] },
+    categories: { find: (() => cursor([])) as NonNullable<ProductDependencies["categories"]>["find"] },
+    inventory: {
+      find: (() => cursor([
+        { productId: inStock._id, available: 3 },
+        { productId: outOfStock._id, available: 0 },
+      ])) as ProductDependencies["inventory"]["find"],
+    },
+  } as ProductDependencies
+
+  const unavailable = await productService.loadAllProducts(
+    dependencies,
+    productListQuerySchema.parse({ availability: "out_of_stock" }),
+  )
+  assert.deepEqual(unavailable.map((product) => product._id), [outOfStock._id])
+
+  const stockOnly = await productService.loadAllProducts(
+    dependencies,
+    productListQuerySchema.parse({ inStock: "true" }),
+  )
+  assert.deepEqual(stockOnly.map((product) => product._id), [inStock._id])
 })
 
 test("productUpdateSchema rejects a discount price below or equal to the current price", () => {
