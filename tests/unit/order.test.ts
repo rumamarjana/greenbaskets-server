@@ -10,6 +10,10 @@ import type {
   CatalogProduct,
   CatalogStockRepository,
 } from "../../src/modules/cart/types/cart.types.ts"
+import type {
+  StockAdjustmentRepository,
+  StockChange,
+} from "../../src/modules/product/services/stock.service.ts"
 import type { OrderRepository } from "../../src/modules/order/models/order.model.ts"
 import {
   createOrder,
@@ -119,10 +123,56 @@ function createMemoryCatalog(products: CatalogProduct[]): CatalogStockRepository
   }
 }
 
+function createMemoryStock(products: CatalogProduct[]): StockAdjustmentRepository {
+  const stock = new Map(products.map((product) => [product.id, product.stock]))
+  return {
+    async deduct(items: readonly StockChange[]) {
+      const applied: StockChange[] = []
+      try {
+        for (const change of items) {
+          const available = stock.get(change.productId) ?? 0
+          if (available < change.quantity) {
+            throw new AppError(
+              422,
+              "INSUFFICIENT_STOCK",
+              "Requested quantity exceeds available stock.",
+            )
+          }
+          stock.set(change.productId, available - change.quantity)
+          applied.push(change)
+        }
+      } catch (cause: unknown) {
+        for (const change of applied) {
+          stock.set(
+            change.productId,
+            (stock.get(change.productId) ?? 0) + change.quantity,
+          )
+        }
+        throw cause
+      }
+    },
+    async restore(items: readonly StockChange[]) {
+      for (const change of items) {
+        stock.set(
+          change.productId,
+          (stock.get(change.productId) ?? 0) + change.quantity,
+        )
+      }
+    },
+  }
+}
+
 function setup(products: CatalogProduct[] = [makeProduct()]) {
   const orders = createMemoryOrderRepository()
   const catalog = createMemoryCatalog(products)
-  return { deps: { orderRepository: orders, catalog }, orders }
+  return {
+    deps: {
+      orderRepository: orders,
+      catalog,
+      stock: createMemoryStock(products),
+    },
+    orders,
+  }
 }
 
 function expectAppError(

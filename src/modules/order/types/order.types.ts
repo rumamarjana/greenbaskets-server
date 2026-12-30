@@ -69,6 +69,10 @@ export type OrderRecord = {
   deliveryDetails: OrderDeliveryDetails
   orderStatus: OrderStatus
   paymentStatus: OrderPaymentStatus
+  /** True once stock was atomically deducted for this order's items. */
+  stockDeducted?: boolean
+  /** True once deducted stock was restored for a cancelled order. */
+  stockRestored?: boolean
   createdAt: string
   updatedAt: string
 }

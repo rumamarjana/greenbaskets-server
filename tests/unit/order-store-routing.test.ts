@@ -10,6 +10,7 @@ import type {
   CatalogProduct,
   CatalogStockRepository,
 } from "../../src/modules/cart/types/cart.types.ts"
+import type { StockAdjustmentRepository } from "../../src/modules/product/services/stock.service.ts"
 import type { OrderRepository } from "../../src/modules/order/models/order.model.ts"
 import {
   createOrder,
@@ -118,6 +119,11 @@ function createMemoryOrderRepository(): OrderRepository & {
   }
 }
 
+const memoryStock: StockAdjustmentRepository = {
+  async deduct() {},
+  async restore() {},
+}
+
 function createStoresStub() {
   const documents: Document[] = [
     { _id: new ObjectId(STORE_A), ownerId: managerA.id, deletedAt: null },
@@ -158,7 +164,7 @@ test("customer orders route to their product's store manager only", async () => 
   }
   const orders = createMemoryOrderRepository()
   const stores = createStoresStub()
-  const deps = { orderRepository: orders, catalog }
+  const deps = { orderRepository: orders, catalog, stock: memoryStock }
 
   const orderA = await createOrder(
     customer,
@@ -264,7 +270,7 @@ test("createOrder rejects orders spanning products from different stores", async
           ],
           deliveryDetails: makeDeliveryDetails(),
         }),
-        { orderRepository: orders, catalog },
+        { orderRepository: orders, catalog, stock: memoryStock },
       ),
     (error: unknown) =>
       error instanceof AppError &&

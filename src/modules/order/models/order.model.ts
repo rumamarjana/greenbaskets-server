@@ -26,7 +26,12 @@ export type OrderRepository = {
   findByUserId(userId: string): Promise<OrderRecord[]>
   findByStoreId(storeId: string): Promise<OrderRecord[]>
   updatePaymentStatus(orderId: string, status: OrderPaymentStatus): Promise<boolean>
-  updateOrderStatus(orderId: string, status: OrderStatus): Promise<OrderRecord | null>
+  updateOrderStatus(
+    orderId: string,
+    status: OrderStatus,
+    expectedStatus?: OrderStatus,
+    options?: { restoreStock?: boolean; clearStockRestored?: boolean },
+  ): Promise<OrderRecord | null>
 }
 
 type OrderItemDocument = {
@@ -53,6 +58,8 @@ type OrderDocument = Document & {
   deliveryDetails: OrderDeliveryDetails
   orderStatus: OrderStatus
   paymentStatus: OrderPaymentStatus
+  stockDeducted?: boolean
+  stockRestored?: boolean
   createdAt: Date
   updatedAt: Date
 }
@@ -89,6 +96,12 @@ function toOrderDocument(order: OrderRecord): OrderDocument {
     deliveryDetails: order.deliveryDetails,
     orderStatus: order.orderStatus,
     paymentStatus: order.paymentStatus,
+    ...(order.stockDeducted !== undefined
+      ? { stockDeducted: order.stockDeducted }
+      : {}),
+    ...(order.stockRestored !== undefined
+      ? { stockRestored: order.stockRestored }
+      : {}),
     createdAt: new Date(order.createdAt),
     updatedAt: new Date(order.updatedAt),
   }
@@ -140,6 +153,12 @@ function toOrderRecord(document: OrderDocument): OrderRecord {
     deliveryDetails: document.deliveryDetails,
     orderStatus: document.orderStatus,
     paymentStatus: document.paymentStatus,
+    ...(document.stockDeducted !== undefined
+      ? { stockDeducted: document.stockDeducted }
+      : {}),
+    ...(document.stockRestored !== undefined
+      ? { stockRestored: document.stockRestored }
+      : {}),
     createdAt:
       document.createdAt instanceof Date
         ? document.createdAt.toISOString()
@@ -211,10 +230,31 @@ export const orderRepository: OrderRepository = {
   async updateOrderStatus(
     orderId: string,
     status: OrderStatus,
+    expectedStatus?: OrderStatus,
+    options?: { restoreStock?: boolean; clearStockRestored?: boolean },
   ): Promise<OrderRecord | null> {
+    const filter: Filter<OrderDocument> = {
+      _id: toObjectId(orderId, "order ID"),
+    }
+    if (expectedStatus !== undefined) {
+      filter.orderStatus = expectedStatus
+    }
+    if (options?.restoreStock) {
+      filter.stockRestored = { $ne: true }
+    }
+    const update: Document = {
+      orderStatus: status,
+      updatedAt: new Date(),
+    }
+    if (options?.restoreStock) {
+      update.stockRestored = true
+    }
+    if (options?.clearStockRestored) {
+      update.stockRestored = false
+    }
     const document = await getOrders().findOneAndUpdate(
-      { _id: toObjectId(orderId, "order ID") },
-      { $set: { orderStatus: status, updatedAt: new Date() } },
+      filter,
+      { $set: update },
       { returnDocument: "after" },
     )
     return document ? toOrderRecord(document) : null

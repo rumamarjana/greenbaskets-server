@@ -17,6 +17,11 @@ import type {
   CatalogStockRepository,
 } from "../../cart/types/cart.types.ts"
 import {
+  stockService,
+  type StockAdjustmentRepository,
+  type StockChange,
+} from "../../product/services/stock.service.ts"
+import {
   orderRepository as defaultOrderRepository,
   type OrderRepository,
 } from "../models/order.model.ts"
@@ -39,11 +44,13 @@ type StoreLookupDocument = Document & {
 export type OrderDependencies = {
   orderRepository?: OrderRepository
   catalog?: CatalogStockRepository
+  stock?: StockAdjustmentRepository
   stores?: Pick<Collection<StoreLookupDocument>, "find">
 }
 
 export type ManagerOrderDependencies = {
   orderRepository?: OrderRepository
+  stock?: StockAdjustmentRepository
   stores?: Pick<Collection<StoreLookupDocument>, "find">
   assignedStoreId?: string | null
 }
@@ -265,6 +272,15 @@ export async function createOrder(
 
   const now = new Date().toISOString()
   const subtotal = formatScaledDecimal(subtotalScaled)
+  const stockChanges: StockChange[] = items.map((item) => ({
+    productId: item.productId,
+    storeId,
+    quantity: item.quantity,
+  }))
+
+  // Authoritative, guarded deduction before persisting the order prevents overselling.
+  await stockService.deductStock(stockChanges, { repository: deps.stock })
+
   const order: OrderRecord = {
     id: new ObjectId().toHexString(),
     userId: customer.id,
@@ -283,11 +299,18 @@ export async function createOrder(
     deliveryDetails: input.deliveryDetails,
     orderStatus: "pending",
     paymentStatus: "unpaid",
+    stockDeducted: true,
+    stockRestored: false,
     createdAt: now,
     updatedAt: now,
   }
 
-  await orders.create(order)
+  try {
+    await orders.create(order)
+  } catch (cause: unknown) {
+    await stockService.restoreStock(stockChanges, { repository: deps.stock })
+    throw cause
+  }
   return order
 }
 
@@ -439,9 +462,47 @@ export async function updateManagerOrderStatus(
     )
   }
 
-  const updated = await orders.updateOrderStatus(orderId, input.orderStatus)
+  const previousStatus = order.orderStatus
+  const restoringStock =
+    input.orderStatus === "cancelled" &&
+    order.stockDeducted === true &&
+    order.stockRestored !== true
+  const stockChanges: StockChange[] = restoringStock
+    ? order.items.map((item) => ({
+        productId: item.productId,
+        storeId: order.storeId,
+        quantity: item.quantity,
+      }))
+    : []
+
+  const updated = await orders.updateOrderStatus(
+    orderId,
+    input.orderStatus,
+    previousStatus,
+    { restoreStock: restoringStock },
+  )
   if (!updated) {
-    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found.")
+    throw new AppError(
+      409,
+      "INVALID_STATUS_TRANSITION",
+      `Cannot change order status from ${currentStatus} to ${input.orderStatus}.`,
+    )
+  }
+
+  if (restoringStock) {
+    try {
+      await stockService.restoreStock(stockChanges, { repository: deps.stock })
+    } catch {
+      // Roll back the conditional status/stockRestored guard so cancellation can be retried.
+      await orders.updateOrderStatus(orderId, previousStatus, "cancelled", {
+        clearStockRestored: true,
+      })
+      throw new AppError(
+        500,
+        "STOCK_RESTORE_FAILED",
+        "Unable to restore stock for this cancellation.",
+      )
+    }
   }
   return updated
 }
