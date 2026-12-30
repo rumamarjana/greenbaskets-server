@@ -33,3 +33,4 @@ npm-debug.log*
 # Test artifacts
 coverage/
 **/coverage/
+.vercel

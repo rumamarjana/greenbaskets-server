@@ -1,3 +1,5 @@
+/// <reference path="../../types/sslcommerz-lts.d.ts" />
+
 import { type NextFunction, Router } from "express"
 import SSLCommerzPayment from 'sslcommerz-lts';
 import { z } from "zod"
