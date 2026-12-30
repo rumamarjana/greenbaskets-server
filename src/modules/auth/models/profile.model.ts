@@ -20,6 +20,7 @@ type UserDocument = Document & {
   role?: string
   isActive?: boolean
   createdAt?: Date | string
+  assignedStoreId?: ObjectId | string | null
 }
 
 const USER_COLLECTION = "user"
@@ -56,6 +57,10 @@ function toRecord(document: UserDocument): ProfileRecord {
         : typeof document.createdAt === "string"
           ? document.createdAt
           : "",
+    assignedStoreId:
+      document.assignedStoreId === null || document.assignedStoreId === undefined
+        ? null
+        : String(document.assignedStoreId),
   }
 }
 

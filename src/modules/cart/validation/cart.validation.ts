@@ -10,6 +10,7 @@ const objectIdSchema = z
       new ObjectId(value).toHexString().toLowerCase() === value.toLowerCase(),
     "Must be a valid ObjectId",
   )
+  .transform((value) => value.toLowerCase())
 
 const quantitySchema = z.number().int().min(1).max(1000)
 

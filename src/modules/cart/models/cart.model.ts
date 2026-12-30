@@ -1,4 +1,10 @@
-import { Decimal128, ObjectId, type Collection, type Document } from "mongodb"
+import {
+  Decimal128,
+  ObjectId,
+  type Collection,
+  type Document,
+  type Filter,
+} from "mongodb"
 
 import { db } from "../../../config/db.ts"
 import type { CartStatus } from "../types/cart.types.ts"
@@ -58,6 +64,7 @@ export type CartRepository = {
     cartId: string,
     items: CartItemWrite[],
     currency: string,
+    expectedUpdatedAt?: string,
   ): Promise<CartRecord | null>
   abandon(cartId: string): Promise<void>
   convert(cartId: string): Promise<boolean>
@@ -193,13 +200,22 @@ export const cartRepository: CartRepository = {
     cartId: string,
     items: CartItemWrite[],
     currency: string,
+    expectedUpdatedAt?: string,
   ): Promise<CartRecord | null> {
     const objectId = toObjectId(cartId)
     if (!objectId || items.length > MAX_CART_ITEMS) {
       return null
     }
+    const filter: Filter<CartDocument> = { _id: objectId, status: "active" }
+    if (expectedUpdatedAt !== undefined) {
+      const expectedDate = new Date(expectedUpdatedAt)
+      if (Number.isNaN(expectedDate.getTime())) {
+        return null
+      }
+      filter.updatedAt = expectedDate
+    }
     const updated = await getCollection().findOneAndUpdate(
-      { _id: objectId, status: "active" },
+      filter,
       {
         $set: {
           items: items.map(toItemDocument),

@@ -537,3 +537,239 @@ test("decimal money helpers handle Decimal128 exponent format and rounding", () 
       error instanceof AppError && error.code === "INVALID_CATALOG_PRICE",
   )
 })
+
+test("addCartItem normalizes ObjectId casing and merges duplicate stored lines", async () => {
+  const apple = makeProduct({ id: APPLE_ID, stock: 5 })
+  const { deps, carts } = createDeps([apple])
+  const now = new Date().toISOString()
+  const created = await carts.create({
+    userId: customer.id,
+    storeId: STORE_ID,
+    currency: "BDT",
+  })
+  await carts.updateItems(
+    created.id,
+    [
+      {
+        productId: APPLE_ID,
+        quantity: 2,
+        addedAt: now,
+        quotedUnitPrice: "250.00",
+        quotedAt: now,
+      },
+      {
+        productId: APPLE_ID.toUpperCase(),
+        quantity: 1,
+        addedAt: now,
+        quotedUnitPrice: "250.00",
+        quotedAt: now,
+      },
+    ],
+    "BDT",
+  )
+
+  // Combined quantity (3 + 3) exceeds stock (5) and must be rejected.
+  await assert.rejects(
+    () => addCartItem(customer, { productId: APPLE_ID, quantity: 3 }, deps),
+    (error: unknown) =>
+      error instanceof AppError &&
+      error.status === 422 &&
+      error.code === "INSUFFICIENT_STOCK",
+  )
+
+  const merged = await addCartItem(
+    customer,
+    { productId: APPLE_ID.toUpperCase(), quantity: 1 },
+    deps,
+  )
+  assert.equal(merged.items.length, 1)
+  assert.equal(merged.items[0]?.quantity, 4)
+  assert.equal(merged.items[0]?.productId, APPLE_ID)
+  assert.equal(merged.quote.lines.length, 1)
+  assert.equal(merged.subtotal, "1000.00")
+  assert.equal(merged.quote.hasChanges, false)
+  assert.equal(
+    merged.quote.lines.reduce((total, line) => total + line.quantity, 0),
+    4,
+  )
+
+  const updated = await updateCartItem(
+    customer,
+    APPLE_ID.toUpperCase(),
+    { quantity: 5 },
+    deps,
+  )
+  assert.equal(updated.items.length, 1)
+  assert.equal(updated.subtotal, "1250.00")
+
+  const removed = await removeCartItem(customer, APPLE_ID.toUpperCase(), deps)
+  assert.equal(removed.items.length, 0)
+  assert.equal(removed.subtotal, "0.00")
+})
+
+function createConflictCartRepository(): CartRepository & {
+  records: CartRecord[]
+} {
+  const records: CartRecord[] = []
+  let clock = Date.now()
+  const nextTimestamp = () => new Date(++clock).toISOString()
+  const clone = (record: CartRecord): CartRecord => ({
+    ...record,
+    items: record.items.map((item) => ({ ...item })),
+  })
+
+  return {
+    records,
+    async ensureIndexes() {},
+    async findActiveByUserId(userId) {
+      const found = records.find(
+        (record) => record.userId === userId && record.status === "active",
+      )
+      return found ? clone(found) : null
+    },
+    async create(data) {
+      if (
+        records.some(
+          (record) => record.userId === data.userId && record.status === "active",
+        )
+      ) {
+        throw Object.assign(new Error("Duplicate active cart"), { code: 11000 })
+      }
+      const now = nextTimestamp()
+      const record: CartRecord = {
+        id: new ObjectId().toHexString(),
+        userId: data.userId,
+        storeId: data.storeId,
+        currency: data.currency,
+        items: [],
+        status: "active",
+        createdAt: now,
+        updatedAt: now,
+      }
+      records.push(record)
+      return clone(record)
+    },
+    async updateItems(cartId, items, currency, expectedUpdatedAt) {
+      const target = records.find(
+        (record) => record.id === cartId && record.status === "active",
+      )
+      if (!target) return null
+      if (
+        expectedUpdatedAt !== undefined &&
+        target.updatedAt !== expectedUpdatedAt
+      ) {
+        return null
+      }
+      target.items = items.map((item) => ({ ...item }))
+      target.currency = currency
+      target.updatedAt = nextTimestamp()
+      return clone(target)
+    },
+    async abandon(cartId) {
+      const target = records.find((record) => record.id === cartId)
+      if (!target) return
+      target.status = "abandoned"
+      target.items = []
+      target.updatedAt = nextTimestamp()
+    },
+    async convert(cartId) {
+      const target = records.find(
+        (record) => record.id === cartId && record.status === "active",
+      )
+      if (!target) return false
+      target.status = "converted"
+      target.items = []
+      target.updatedAt = nextTimestamp()
+      return true
+    },
+  }
+}
+
+test("concurrent addCartItem requests do not lose quantities or create duplicate lines", async () => {
+  const apple = makeProduct({ id: APPLE_ID, stock: 10 })
+  const carts = createConflictCartRepository()
+  let catalogReads = 0
+  const catalog: CatalogStockRepository = {
+    async findActiveProduct(productId) {
+      if (++catalogReads === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      return productId === apple.id ? apple : null
+    },
+  }
+  const deps: CartDependencies = { cartRepository: carts, catalog }
+
+  const [first, second] = await Promise.all([
+    addCartItem(customer, { productId: APPLE_ID, quantity: 1 }, deps),
+    addCartItem(customer, { productId: APPLE_ID, quantity: 1 }, deps),
+  ])
+
+  assert.equal(first.items.length, 1)
+  assert.equal(second.items.length, 1)
+  assert.equal(carts.records.length, 1)
+  assert.equal(carts.records[0]?.items.length, 1)
+  assert.equal(carts.records[0]?.items[0]?.quantity, 2)
+  const finalCart = await getCart(customer, deps)
+  assert.equal(finalCart.items.length, 1)
+  assert.equal(finalCart.subtotal, "500.00")
+  assert.equal(
+    finalCart.quote.lines.reduce((total, line) => total + line.quantity, 0),
+    2,
+  )
+})
+
+test("addCartItem retries when another writer updates the cart mid-request", async () => {
+  const apple = makeProduct({ id: APPLE_ID, stock: 10 })
+  const carts = createConflictCartRepository()
+  const catalog = createMemoryCatalog([apple])
+  const seeded = await addCartItem(
+    customer,
+    { productId: APPLE_ID, quantity: 1 },
+    { cartRepository: carts, catalog },
+  )
+  assert.equal(seeded.items[0]?.quantity, 1)
+
+  let intercepted = false
+  const racingRepository: CartRepository = {
+    ...carts,
+    async findActiveByUserId(userId) {
+      const found = await carts.findActiveByUserId(userId)
+      if (found && !intercepted) {
+        intercepted = true
+        // Simulate a concurrent writer committing before the in-flight save.
+        await carts.updateItems(
+          found.id,
+          [
+            {
+              ...found.items[0]!,
+              quantity: 2,
+            },
+          ],
+          found.currency,
+          found.updatedAt,
+        )
+      }
+      return found
+    },
+  }
+
+  const result = await addCartItem(
+    customer,
+    { productId: APPLE_ID, quantity: 1 },
+    { cartRepository: racingRepository, catalog },
+  )
+  assert.equal(result.items.length, 1)
+  assert.equal(result.items[0]?.quantity, 3)
+  assert.equal(result.subtotal, "750.00")
+})
+
+test("cart validation normalizes ObjectId casing", () => {
+  assert.deepEqual(
+    addCartItemSchema.parse({ productId: APPLE_ID.toUpperCase(), quantity: 2 }),
+    { productId: APPLE_ID, quantity: 2 },
+  )
+  assert.deepEqual(
+    productIdParamSchema.parse({ productId: TOMATO_ID.toUpperCase() }),
+    { productId: TOMATO_ID },
+  )
+})

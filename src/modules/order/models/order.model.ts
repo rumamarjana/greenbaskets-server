@@ -98,17 +98,21 @@ function decimalToString(value: Decimal128 | string | number): string {
   return formatScaledDecimal(parseDecimalToScaled(String(value)))
 }
 
+function toIdString(value: unknown): string {
+  if (value instanceof ObjectId) {
+    return value.toHexString()
+  }
+  return typeof value === "string" ? value : String(value ?? "")
+}
+
 function toOrderRecord(document: OrderDocument): OrderRecord {
   return {
-    id: document._id.toHexString(),
+    id: toIdString(document._id),
     userId: document.userId,
     customer: document.customer,
-    storeId:
-      document.storeId instanceof ObjectId
-        ? document.storeId.toHexString()
-        : String(document.storeId),
+    storeId: toIdString(document.storeId),
     items: document.items.map((item) => ({
-      productId: item.productId.toHexString(),
+      productId: toIdString(item.productId),
       name: item.name,
       unit: item.unit,
       imageKey: item.imageKey,

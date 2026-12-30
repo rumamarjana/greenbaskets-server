@@ -45,6 +45,7 @@ export type OrderDependencies = {
 export type ManagerOrderDependencies = {
   orderRepository?: OrderRepository
   stores?: Pick<Collection<StoreLookupDocument>, "find">
+  assignedStoreId?: string | null
 }
 
 const ALLOWED_ORDER_STATUS_TRANSITIONS: Record<
@@ -84,7 +85,25 @@ function idVariants(id: ObjectId | string): Array<ObjectId | string> {
 async function resolveManagerStoreId(
   managerId: string,
   stores: Pick<Collection<StoreLookupDocument>, "find">,
+  assignedStoreId?: string | null,
 ): Promise<string> {
+  if (assignedStoreId) {
+    const explicit = await stores
+      .find({ _id: { $in: idVariants(assignedStoreId) }, deletedAt: null })
+      .toArray()
+    const store = explicit[0]
+    if (!store) {
+      throw new AppError(
+        403,
+        "STORE_NOT_ASSIGNED",
+        "No store is assigned to this manager.",
+      )
+    }
+    return store._id instanceof ObjectId
+      ? store._id.toHexString()
+      : String(store._id)
+  }
+
   const assigned = await stores
     .find({ ownerId: { $in: idVariants(managerId) }, deletedAt: null })
     .toArray()
@@ -109,9 +128,15 @@ async function resolveManagerStoreId(
     : String(store._id)
 }
 
+function canonicalIdString(value: string): string {
+  return /^[0-9a-fA-F]{24}$/.test(value) ? value.toLowerCase() : value
+}
+
 function assertOrderBelongsToStore(order: OrderRecord, storeId: string): void {
-  const variants = idVariants(storeId).map((value) => String(value))
-  if (!variants.includes(order.storeId)) {
+  const variants = new Set(
+    idVariants(storeId).map((value) => canonicalIdString(String(value))),
+  )
+  if (!variants.has(canonicalIdString(order.storeId))) {
     throw new AppError(404, "ORDER_NOT_FOUND", "Order not found.")
   }
 }
@@ -143,7 +168,10 @@ function assertPurchasable(
       "Product not found or unavailable.",
     )
   }
-  if (storeId !== null && product.storeId !== storeId) {
+  if (
+    storeId !== null &&
+    canonicalIdString(product.storeId) !== canonicalIdString(storeId)
+  ) {
     throw new AppError(
       422,
       "ORDER_STORE_MISMATCH",
@@ -209,7 +237,7 @@ export async function createOrder(
     )
     if (!product) continue
 
-    storeId = product.storeId
+    storeId = canonicalIdString(product.storeId)
     currency = product.price.currency
     const lineTotalScaled = unitPriceScaled * BigInt(item.quantity)
     subtotalScaled += lineTotalScaled
@@ -336,7 +364,11 @@ export async function getManagerOrders(
   const orders = deps.orderRepository ?? defaultOrderRepository
   const stores =
     deps.stores ?? db.collection<StoreLookupDocument>("stores")
-  const storeId = await resolveManagerStoreId(manager.id, stores)
+  const storeId = await resolveManagerStoreId(
+    manager.id,
+    stores,
+    deps.assignedStoreId,
+  )
   return orders.findByStoreId(storeId)
 }
 
@@ -350,7 +382,11 @@ export async function getManagerOrder(
   const orders = deps.orderRepository ?? defaultOrderRepository
   const stores =
     deps.stores ?? db.collection<StoreLookupDocument>("stores")
-  const storeId = await resolveManagerStoreId(manager.id, stores)
+  const storeId = await resolveManagerStoreId(
+    manager.id,
+    stores,
+    deps.assignedStoreId,
+  )
 
   const order = await orders.findById(orderId)
   if (!order) {
@@ -371,7 +407,11 @@ export async function updateManagerOrderStatus(
   const orders = deps.orderRepository ?? defaultOrderRepository
   const stores =
     deps.stores ?? db.collection<StoreLookupDocument>("stores")
-  const storeId = await resolveManagerStoreId(manager.id, stores)
+  const storeId = await resolveManagerStoreId(
+    manager.id,
+    stores,
+    deps.assignedStoreId,
+  )
 
   const order = await orders.findById(orderId)
   if (!order) {

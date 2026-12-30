@@ -8,6 +8,7 @@ import {
 } from "../models/catalog-stock.model.ts"
 import {
   cartRepository,
+  type CartCreateData,
   type CartItemWrite,
   type CartRecord,
   type CartRepository,
@@ -46,6 +47,103 @@ export type CartDependencies = {
 const DEFAULT_CURRENCY = "BDT"
 const MAX_CART_ITEMS = 100
 const MAX_ITEM_QUANTITY = 1000
+const MAX_MUTATION_ATTEMPTS = 3
+
+type CartMutationPlan = {
+  items: CartItemWrite[]
+  currency: string
+  create?: CartCreateData
+}
+
+/** Merges duplicate product lines so quantity, stock, count, and totals stay authoritative. */
+function normalizeCartItems(items: readonly CartItemWrite[]): CartItemWrite[] {
+  const merged = new Map<string, CartItemWrite>()
+  for (const item of items) {
+    const productId = item.productId.toLowerCase()
+    const existing = merged.get(productId)
+    if (!existing) {
+      merged.set(productId, { ...item, productId })
+      continue
+    }
+    merged.set(productId, {
+      productId,
+      quantity: existing.quantity + item.quantity,
+      addedAt:
+        existing.addedAt && existing.addedAt <= item.addedAt
+          ? existing.addedAt
+          : item.addedAt,
+      quotedUnitPrice: item.quotedUnitPrice,
+      quotedAt:
+        existing.quotedAt && existing.quotedAt >= item.quotedAt
+          ? existing.quotedAt
+          : item.quotedAt,
+    })
+  }
+  return [...merged.values()]
+}
+
+function canonicalId(value: string): string {
+  return /^[0-9a-fA-F]{24}$/.test(value) ? value.toLowerCase() : value
+}
+
+function isDuplicateActiveCartError(cause: unknown): boolean {
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    "code" in cause &&
+    (cause as { code: unknown }).code === 11000
+  )
+}
+
+/**
+ * Reads the active cart, applies a mutation, and writes it with an expected
+ * timestamp so concurrent add/update requests cannot overwrite each other or
+ * create duplicate lines. Retries on conflict with fresh catalog state.
+ */
+async function applyCartMutation(
+  customer: AuthenticatedUser,
+  carts: CartRepository,
+  catalog: CatalogStockRepository,
+  buildPlan: (cart: CartRecord | null) => Promise<CartMutationPlan>,
+): Promise<CartWithQuote> {
+  for (let attempt = 0; attempt < MAX_MUTATION_ATTEMPTS; attempt++) {
+    const current = await carts.findActiveByUserId(customer.id)
+    const plan = await buildPlan(current)
+    let target: CartRecord | null = current
+    if (!target) {
+      if (!plan.create) {
+        throw new AppError(404, "CART_NOT_FOUND", "Active cart not found.")
+      }
+      try {
+        target = await carts.create(plan.create)
+      } catch (cause) {
+        if (isDuplicateActiveCartError(cause)) {
+          continue
+        }
+        throw cause
+      }
+    }
+
+    const updated = await carts.updateItems(
+      target.id,
+      plan.items,
+      plan.currency,
+      target.updatedAt,
+    )
+    if (updated) {
+      return buildQuote(updated, catalog)
+    }
+  }
+
+  if (!(await carts.findActiveByUserId(customer.id))) {
+    throw new AppError(404, "CART_NOT_FOUND", "Active cart not found.")
+  }
+  throw new AppError(
+    409,
+    "CART_CONFLICT",
+    "Your cart changed while updating; please try again.",
+  )
+}
 
 function resolveDependencies(deps: CartDependencies): {
   carts: CartRepository
@@ -80,7 +178,10 @@ async function assertPurchasable(
       "Product not found or unavailable.",
     )
   }
-  if (cartStoreId !== null && product.storeId !== cartStoreId) {
+  if (
+    cartStoreId !== null &&
+    canonicalId(product.storeId) !== canonicalId(cartStoreId)
+  ) {
     throw new AppError(
       422,
       "CART_STORE_MISMATCH",
@@ -124,7 +225,7 @@ async function buildQuote(
   let subtotalScaled = 0n
   let hasChanges = false
 
-  for (const item of cart.items) {
+  for (const item of normalizeCartItems(cart.items)) {
     const product = await catalog.findActiveProduct(item.productId)
     const isActive =
       product !== null &&
@@ -197,19 +298,6 @@ async function loadActiveCartOrThrow(
   return cart
 }
 
-async function saveItemsOrThrow(
-  carts: CartRepository,
-  cartId: string,
-  items: CartItemWrite[],
-  currency: string,
-): Promise<CartRecord> {
-  const updated = await carts.updateItems(cartId, items, currency)
-  if (!updated) {
-    throw new AppError(404, "CART_NOT_FOUND", "Active cart not found.")
-  }
-  return updated
-}
-
 export async function getCart(
   caller: AuthenticatedUser | null,
   deps: CartDependencies = {},
@@ -237,7 +325,7 @@ export async function createCart(
   const { carts, catalog } = resolveDependencies(deps)
   const existing = await carts.findActiveByUserId(customer.id)
   if (existing) {
-    if (existing.storeId !== input.storeId) {
+    if (canonicalId(existing.storeId) !== canonicalId(input.storeId)) {
       throw new AppError(
         409,
         "CART_STORE_CONFLICT",
@@ -262,61 +350,62 @@ export async function addCartItem(
 ): Promise<CartWithQuote> {
   const customer = requireCustomer(caller)
   const { carts, catalog } = resolveDependencies(deps)
-  const existingCart = await carts.findActiveByUserId(customer.id)
-  const existingItem = existingCart?.items.find(
-    (item) => item.productId === input.productId,
-  )
-  const quantity = (existingItem?.quantity ?? 0) + input.quantity
-  if (quantity > MAX_ITEM_QUANTITY) {
-    throw new AppError(
-      422,
-      "QUANTITY_LIMIT_EXCEEDED",
-      "A cart line cannot exceed 1000 units.",
-    )
-  }
+  const productId = input.productId.toLowerCase()
 
-  const product = await assertPurchasable(
-    input.productId,
-    quantity,
-    existingCart?.storeId ?? null,
-    existingCart && existingCart.items.length > 0 ? existingCart.currency : null,
-    catalog,
-  )
-
-  const cart =
-    existingCart ??
-    (await carts.create({
-      userId: customer.id,
-      storeId: product.storeId,
-      currency: product.price.currency,
-    }))
-
-  const now = new Date().toISOString()
-  const items: CartItemWrite[] = [...cart.items]
-  const index = items.findIndex((item) => item.productId === input.productId)
-  const nextItem: CartItemWrite = {
-    productId: input.productId,
-    quantity,
-    addedAt: index >= 0 ? (items[index]?.addedAt ?? now) : now,
-    quotedUnitPrice: product.price.amount,
-    quotedAt: now,
-  }
-  if (index >= 0) {
-    items[index] = nextItem
-  } else {
-    if (items.length >= MAX_CART_ITEMS) {
+  return applyCartMutation(customer, carts, catalog, async (cart) => {
+    const items = normalizeCartItems(cart?.items ?? [])
+    const index = items.findIndex((item) => item.productId === productId)
+    const quantity =
+      (index >= 0 ? (items[index]?.quantity ?? 0) : 0) + input.quantity
+    if (quantity > MAX_ITEM_QUANTITY) {
       throw new AppError(
         422,
-        "CART_ITEM_LIMIT_REACHED",
-        "A cart can hold at most 100 items.",
+        "QUANTITY_LIMIT_EXCEEDED",
+        "A cart line cannot exceed 1000 units.",
       )
     }
-    items.push(nextItem)
-  }
 
-  const currency = items.length > 0 ? product.price.currency : cart.currency
-  const updated = await saveItemsOrThrow(carts, cart.id, items, currency)
-  return buildQuote(updated, catalog)
+    const product = await assertPurchasable(
+      productId,
+      quantity,
+      cart?.storeId ?? null,
+      cart && items.length > 0 ? cart.currency : null,
+      catalog,
+    )
+
+    const now = new Date().toISOString()
+    const nextItem: CartItemWrite = {
+      productId,
+      quantity,
+      addedAt: index >= 0 ? (items[index]?.addedAt ?? now) : now,
+      quotedUnitPrice: product.price.amount,
+      quotedAt: now,
+    }
+    if (index >= 0) {
+      items[index] = nextItem
+    } else {
+      if (items.length >= MAX_CART_ITEMS) {
+        throw new AppError(
+          422,
+          "CART_ITEM_LIMIT_REACHED",
+          "A cart can hold at most 100 items.",
+        )
+      }
+      items.push(nextItem)
+    }
+
+    return {
+      items,
+      currency: product.price.currency,
+      create: cart
+        ? undefined
+        : {
+            userId: customer.id,
+            storeId: product.storeId,
+            currency: product.price.currency,
+          },
+    }
+  })
 }
 
 export async function updateCartItem(
@@ -327,33 +416,37 @@ export async function updateCartItem(
 ): Promise<CartWithQuote> {
   const customer = requireCustomer(caller)
   const { carts, catalog } = resolveDependencies(deps)
-  const cart = await loadActiveCartOrThrow(customer, carts)
-  const index = cart.items.findIndex((item) => item.productId === productId)
-  if (index < 0) {
-    throw new AppError(404, "CART_ITEM_NOT_FOUND", "Cart item not found.")
-  }
+  const normalizedProductId = productId.toLowerCase()
 
-  const product = await assertPurchasable(
-    productId,
-    input.quantity,
-    cart.storeId,
-    cart.currency,
-    catalog,
-  )
-  const now = new Date().toISOString()
-  const items: CartItemWrite[] = cart.items.map((item, position) =>
-    position === index
-      ? {
-          ...item,
-          quantity: input.quantity,
-          quotedUnitPrice: product.price.amount,
-          quotedAt: now,
-        }
-      : item,
-  )
+  return applyCartMutation(customer, carts, catalog, async (cart) => {
+    if (!cart) {
+      throw new AppError(404, "CART_NOT_FOUND", "Active cart not found.")
+    }
+    const items = normalizeCartItems(cart.items)
+    const index = items.findIndex(
+      (item) => item.productId === normalizedProductId,
+    )
+    if (index < 0) {
+      throw new AppError(404, "CART_ITEM_NOT_FOUND", "Cart item not found.")
+    }
 
-  const updated = await saveItemsOrThrow(carts, cart.id, items, cart.currency)
-  return buildQuote(updated, catalog)
+    const product = await assertPurchasable(
+      normalizedProductId,
+      input.quantity,
+      cart.storeId,
+      cart.currency,
+      catalog,
+    )
+    const now = new Date().toISOString()
+    items[index] = {
+      productId: normalizedProductId,
+      quantity: input.quantity,
+      addedAt: items[index]?.addedAt ?? now,
+      quotedUnitPrice: product.price.amount,
+      quotedAt: now,
+    }
+    return { items, currency: cart.currency }
+  })
 }
 
 export async function removeCartItem(
@@ -363,14 +456,21 @@ export async function removeCartItem(
 ): Promise<CartWithQuote> {
   const customer = requireCustomer(caller)
   const { carts, catalog } = resolveDependencies(deps)
-  const cart = await loadActiveCartOrThrow(customer, carts)
-  const items = cart.items.filter((item) => item.productId !== productId)
-  if (items.length === cart.items.length) {
-    throw new AppError(404, "CART_ITEM_NOT_FOUND", "Cart item not found.")
-  }
+  const normalizedProductId = productId.toLowerCase()
 
-  const updated = await saveItemsOrThrow(carts, cart.id, items, cart.currency)
-  return buildQuote(updated, catalog)
+  return applyCartMutation(customer, carts, catalog, async (cart) => {
+    if (!cart) {
+      throw new AppError(404, "CART_NOT_FOUND", "Active cart not found.")
+    }
+    const items = normalizeCartItems(cart.items)
+    const remaining = items.filter(
+      (item) => item.productId !== normalizedProductId,
+    )
+    if (remaining.length === items.length) {
+      throw new AppError(404, "CART_ITEM_NOT_FOUND", "Cart item not found.")
+    }
+    return { items: remaining, currency: cart.currency }
+  })
 }
 
 export async function clearCart(

@@ -16,6 +16,7 @@ export type UserRoleRecord = {
   role: UserRole
   isActive: boolean
   createdAt: string
+  assignedStoreId?: string | null
 }
 
 export type UserRoleRepository = {

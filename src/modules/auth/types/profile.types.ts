@@ -33,6 +33,7 @@ export type ProfileRecord = {
   role: UserRole
   isActive: boolean
   createdAt: string
+  assignedStoreId?: string | null
 }
 
 export type ProfileRepository = {

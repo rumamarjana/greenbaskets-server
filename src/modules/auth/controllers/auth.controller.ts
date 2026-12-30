@@ -11,6 +11,10 @@ import {
   updateOwnProfile,
 } from "../services/profile.service.ts"
 import {
+  assignManagerStore,
+  listAssignableStores,
+} from "../services/store-assignment.service.ts"
+import {
   assignUserRole,
   listStoreManagers,
   listUsers,
@@ -18,6 +22,7 @@ import {
 } from "../services/user-role.service.ts"
 import {
   assignRoleBodySchema,
+  assignStoreBodySchema,
   dashboardQuerySchema,
   emptyRequestSchema,
   roleParamsSchema,
@@ -90,4 +95,26 @@ export async function updateStoreManagerStatus(
   const { isActive } = parseOrThrow(statusBodySchema, req.body)
   const user = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
   res.json({ data: await setStoreManagerActive(user, userId, isActive) })
+}
+
+export async function getAssignableStores(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  parseOrThrow(emptyRequestSchema, req.query)
+  parseOrThrow(emptyRequestSchema, req.params)
+  parseOrThrow(emptyRequestSchema, req.body ?? {})
+  const user = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
+  res.json({ data: await listAssignableStores(user) })
+}
+
+export async function updateManagerStore(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const { userId } = parseOrThrow(roleParamsSchema, req.params)
+  const { storeId } = parseOrThrow(assignStoreBodySchema, req.body)
+  parseOrThrow(emptyRequestSchema, req.query)
+  const user = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
+  res.json({ data: await assignManagerStore(user, userId, storeId) })
 }

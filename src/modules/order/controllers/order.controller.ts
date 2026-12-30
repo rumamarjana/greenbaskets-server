@@ -5,6 +5,7 @@ import {
   webHeadersFromExpress,
 } from "../../../lib/session.ts"
 import { parseOrThrow } from "../../../lib/validation.ts"
+import { getManagerAssignedStoreId } from "../../auth/services/store-assignment.service.ts"
 import {
   createOrder,
   getCustomerOrders,
@@ -52,7 +53,10 @@ export async function getManagerOrdersHandler(
 ): Promise<void> {
   parseOrThrow(managerQuerySchema, req.query)
   const caller = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
-  res.json({ data: await getManagerOrders(caller) })
+  const assignedStoreId = caller
+    ? await getManagerAssignedStoreId(caller.id)
+    : null
+  res.json({ data: await getManagerOrders(caller, { assignedStoreId }) })
 }
 
 export async function getManagerOrderHandler(
@@ -62,7 +66,12 @@ export async function getManagerOrderHandler(
   const params = parseOrThrow(orderParamsSchema, req.params)
   parseOrThrow(managerQuerySchema, req.query)
   const caller = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
-  res.json({ data: await getManagerOrder(caller, params.orderId) })
+  const assignedStoreId = caller
+    ? await getManagerAssignedStoreId(caller.id)
+    : null
+  res.json({
+    data: await getManagerOrder(caller, params.orderId, { assignedStoreId }),
+  })
 }
 
 export async function updateManagerOrderStatusHandler(
@@ -73,7 +82,12 @@ export async function updateManagerOrderStatusHandler(
   const input = parseOrThrow(updateOrderStatusSchema, req.body)
   parseOrThrow(managerQuerySchema, req.query)
   const caller = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
+  const assignedStoreId = caller
+    ? await getManagerAssignedStoreId(caller.id)
+    : null
   res.json({
-    data: await updateManagerOrderStatus(caller, params.orderId, input),
+    data: await updateManagerOrderStatus(caller, params.orderId, input, {
+      assignedStoreId,
+    }),
   })
 }

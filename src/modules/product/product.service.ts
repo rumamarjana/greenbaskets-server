@@ -38,9 +38,10 @@ export type ProductDependencies = {
     stores: Pick<Collection<StoreDocument>, "find">;
     inventory: Pick<Collection<InventoryDocument>, "find">;
     categories?: Pick<Collection<CategoryLookupDocument>, "find">;
+    assignedStoreId?: string | null;
 };
 
-const defaultDependencies: ProductDependencies = {
+export const defaultDependencies: ProductDependencies = {
     products: productCollection,
     stores: db.collection<StoreDocument>("stores"),
     inventory: db.collection<InventoryDocument>("inventory"),
@@ -268,7 +269,22 @@ function requireStoreManager(
 async function getAssignedStoreId(
     manager: AuthenticatedUser,
     stores: ProductDependencies["stores"],
+    assignedStoreId?: string | null,
 ): Promise<ObjectId | string | null> {
+    if (assignedStoreId) {
+        const explicit = await stores
+            .find({ _id: { $in: getIdVariants(assignedStoreId) }, deletedAt: null })
+            .toArray();
+        if (explicit.length === 0) {
+            throw new AppError(
+                403,
+                "STORE_NOT_ASSIGNED",
+                "No store is assigned to this manager.",
+            );
+        }
+        return explicit[0]?._id ?? null;
+    }
+
     const assignedStores = await stores
         .find({ ownerId: { $in: getIdVariants(manager.id) }, deletedAt: null })
         .toArray();
@@ -311,6 +327,7 @@ const createManagerProduct = async (
     const assignedStoreId = await getAssignedStoreId(
         authenticatedManager,
         dependencies.stores,
+        dependencies.assignedStoreId,
     );
     if (assignedStoreId === null) {
         throw new AppError(
@@ -397,6 +414,7 @@ const loadManagerProducts = async (
     const storeId = await getAssignedStoreId(
         authenticatedManager,
         dependencies.stores,
+        dependencies.assignedStoreId,
     );
     if (storeId === null) {
         return [];
@@ -456,6 +474,7 @@ const updateManagerProduct = async (
     const storeId = await getAssignedStoreId(
         authenticatedManager,
         dependencies.stores,
+        dependencies.assignedStoreId,
     );
     if (storeId === null) {
         throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found.");
@@ -512,6 +531,7 @@ const deleteManagerProduct = async (
     const storeId = await getAssignedStoreId(
         authenticatedManager,
         dependencies.stores,
+        dependencies.assignedStoreId,
     );
     if (storeId === null) {
         throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found.");
@@ -558,6 +578,7 @@ const loadProductById = async (
 
  
 export default {
+    defaultDependencies,
     loadAllProducts,
     buildProductPage,
     loadProductById,

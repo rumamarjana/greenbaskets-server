@@ -18,6 +18,15 @@ export const statusBodySchema = z.object({
   isActive: z.boolean(),
 })
 
+export const assignStoreBodySchema = z
+  .object({
+    storeId: z
+      .string()
+      .regex(/^[0-9a-fA-F]{24}$/)
+      .nullable(),
+  })
+  .strict()
+
 const photoUrlSchema = z
   .string()
   .trim()

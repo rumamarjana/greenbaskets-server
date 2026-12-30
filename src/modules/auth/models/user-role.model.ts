@@ -15,6 +15,7 @@ type UserDocument = Document & {
   role?: string
   isActive?: boolean
   createdAt?: Date | string
+  assignedStoreId?: ObjectId | string | null
 }
 
 const USER_COLLECTION = "user"
@@ -41,6 +42,10 @@ function toRecord(document: UserDocument): UserRoleRecord {
         : typeof document.createdAt === "string"
           ? document.createdAt
           : "",
+    assignedStoreId:
+      document.assignedStoreId === null || document.assignedStoreId === undefined
+        ? null
+        : String(document.assignedStoreId),
   }
 }
 
@@ -48,7 +53,14 @@ function getCollection(): Collection<UserDocument> {
   return db.collection<UserDocument>(USER_COLLECTION)
 }
 
-const PROJECTION = { name: 1, email: 1, role: 1, isActive: 1, createdAt: 1 }
+const PROJECTION = {
+  name: 1,
+  email: 1,
+  role: 1,
+  isActive: 1,
+  createdAt: 1,
+  assignedStoreId: 1,
+}
 
 export const userRoleRepository: UserRoleRepository = {
   async listUsers(): Promise<UserRoleRecord[]> {

@@ -56,12 +56,20 @@ async function resolveRoleDetails(
   }
 
   if (profile.role === "STORE_MANAGER") {
-    const stores = await deps.stores
-      .find({
-        ownerId: { $in: userIds },
-        deletedAt: null,
-      })
-      .toArray()
+    const assignedStoreId = profile.assignedStoreId
+    const stores = assignedStoreId
+      ? await deps.stores
+          .find({
+            _id: { $in: idVariants(assignedStoreId) },
+            deletedAt: null,
+          })
+          .toArray()
+      : await deps.stores
+          .find({
+            ownerId: { $in: userIds },
+            deletedAt: null,
+          })
+          .toArray()
     const store = stores.length === 1 ? stores[0] : null
     return {
       roleLabel: "Store Manager",

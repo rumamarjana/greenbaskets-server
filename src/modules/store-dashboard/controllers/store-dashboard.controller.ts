@@ -5,6 +5,7 @@ import {
   webHeadersFromExpress,
 } from "../../../lib/session.ts"
 import { parseOrThrow } from "../../../lib/validation.ts"
+import { getManagerAssignedStoreId } from "../../auth/services/store-assignment.service.ts"
 import { getStoreOverview } from "../services/store-dashboard.service.ts"
 import {
   storeOverviewBodySchema,
@@ -21,5 +22,8 @@ export async function getStoreOverviewHandler(
   parseOrThrow(storeOverviewBodySchema, req.body ?? {})
 
   const caller = await getAuthenticatedUser(webHeadersFromExpress(req.headers))
-  res.json({ data: await getStoreOverview(caller) })
+  const assignedStoreId = caller
+    ? await getManagerAssignedStoreId(caller.id)
+    : null
+  res.json({ data: await getStoreOverview(caller, { assignedStoreId }) })
 }

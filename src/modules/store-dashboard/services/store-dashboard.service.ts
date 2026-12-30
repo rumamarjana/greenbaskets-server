@@ -21,6 +21,7 @@ type StoreLookupDocument = Document & {
 export type StoreDashboardDependencies = {
   overviewRepository?: StoreOverviewRepository
   stores?: Pick<Collection<StoreLookupDocument>, "find">
+  assignedStoreId?: string | null
 }
 
 function idVariants(id: ObjectId | string): Array<ObjectId | string> {
@@ -37,7 +38,21 @@ function storeIdString(id: ObjectId | string): string {
 async function resolveAssignedStore(
   managerId: string,
   stores: Pick<Collection<StoreLookupDocument>, "find">,
+  assignedStoreId?: string | null,
 ): Promise<{ id: string; name: string | null } | null> {
+  if (assignedStoreId) {
+    const assigned = await stores
+      .find({ _id: { $in: idVariants(assignedStoreId) }, deletedAt: null })
+      .toArray()
+    const store = assigned[0]
+    return store
+      ? {
+          id: storeIdString(store._id),
+          name: typeof store.name === "string" ? store.name : null,
+        }
+      : null
+  }
+
   const assigned = await stores
     .find({ ownerId: { $in: idVariants(managerId) }, deletedAt: null })
     .toArray()
@@ -75,7 +90,11 @@ export async function getStoreOverview(
   const overviewRepository = deps.overviewRepository ?? storeOverviewRepository
 
   try {
-    const assignedStore = await resolveAssignedStore(caller.id, stores)
+    const assignedStore = await resolveAssignedStore(
+      caller.id,
+      stores,
+      deps.assignedStoreId,
+    )
     if (!assignedStore) {
       return mapStoreOverviewDocument(undefined, null, null)
     }
