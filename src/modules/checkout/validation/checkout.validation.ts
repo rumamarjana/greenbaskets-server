@@ -31,7 +31,9 @@ export const checkoutAddressSchema = z
     postalCode: postalCodeSchema,
     country: trimmedText(2, 2)
       .transform((value) => value.toUpperCase())
-      .regex(/^[A-Z]{2}$/, "Country must be a two-letter ISO code."),
+      .pipe(
+        z.string().regex(/^[A-Z]{2}$/, "Country must be a two-letter ISO code."),
+      ),
   })
   .strict()
 

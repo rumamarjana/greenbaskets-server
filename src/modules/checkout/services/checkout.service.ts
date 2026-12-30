@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 import { ObjectId } from "mongodb"
 
@@ -73,9 +73,6 @@ function getDefaultCartRepository(): CartRepository {
 function getDefaultCatalogRepository(): CatalogStockRepository {
   return defaultCatalogRepository
 }
-
-import { cartRepository as defaultCartRepository } from "../../cart/models/cart.model.ts"
-import { catalogStockRepository as defaultCatalogRepository } from "../../cart/models/catalog-stock.model.ts"
 
 function assertPurchasable(
   item: { productId: string; quantity: number },
