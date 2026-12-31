@@ -1,13 +1,21 @@
 import express, { type Express, type Request, type Response } from "express"
-
+import cors from "cors"
 import { errorHandler } from "./lib/errors.ts"
-import { corsMiddleware } from "./middleware/cors.ts"
+// import { corsMiddleware } from "./middleware/cors.ts"
 import { auth } from "./modules/auth/auth.ts"
 import { toNodeHandler } from "better-auth/node"
 import router from "./routes/index.ts"
 
 const app: Express = express()
-app.use(corsMiddleware)
+// app.use(corsMiddleware)
+app.use(
+  cors({
+    origin: true,
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
 app.use(express.urlencoded({ extended: true }))
 
 app.all("/api/auth/*splat", toNodeHandler(auth))
