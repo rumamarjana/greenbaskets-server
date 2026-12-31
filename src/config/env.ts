@@ -18,7 +18,7 @@ const originSchema = z.url().refine(
 
 const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(5000),
-  CLIENT_ORIGIN: originSchema.default("http://localhost:3000"),
+  CLIENT_ORIGIN: originSchema.default("https://greenbaskets-client.vercel.app"),
   CLIENT_ORIGINS: z
     .string()
     .optional()
@@ -31,7 +31,7 @@ const envSchema = z.object({
         : [],
     )
     .pipe(z.array(originSchema)),
-  BETTER_AUTH_URL: z.url().default("http://localhost:5000"),
+  BETTER_AUTH_URL: z.url().default("https://server-marjana.vercel.app"),
   BETTER_AUTH_SECRET: z
     .string()
     .min(32, "BETTER_AUTH_SECRET must be at least 32 characters")
