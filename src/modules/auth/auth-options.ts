@@ -24,6 +24,9 @@ const photoUrlSchema = z
 const userRoleSchema = z.enum(userRoles)
 
 export function createAuth(database: AuthDatabase, runtime: AuthRuntimeOptions) {
+  const isHttpsBaseUrl =
+    typeof runtime.baseURL === "string" && runtime.baseURL.startsWith("https://")
+
   return betterAuth({
     appName: "GreenBasket",
     baseURL: runtime.baseURL,
@@ -36,6 +39,14 @@ export function createAuth(database: AuthDatabase, runtime: AuthRuntimeOptions) 
     },
     secret: runtime.secret,
     trustedOrigins: runtime.trustedOrigins,
+    advanced: {
+      // Production frontend and API are on different cross-site origins
+      // (*.vercel.app is a public suffix), so session cookies need SameSite=None
+      // and Secure. Better Auth's trustedOrigins/origin checks protect against CSRF.
+      defaultCookieAttributes: isHttpsBaseUrl
+        ? { sameSite: "none", secure: true }
+        : { sameSite: "lax" },
+    },
     user: {
       additionalFields: {
         photoUrl: {
