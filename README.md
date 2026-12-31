@@ -35,7 +35,8 @@ The API listens on `http://localhost:5000` by default. REST endpoints are mounte
 | Variable | Required | Description |
 | --- | --- | --- |
 | `PORT` | No | HTTP port; defaults to `5000`. |
-| `CLIENT_ORIGIN` | No | Exact client origin allowed by CORS; defaults to `http://localhost:3000`. |
+| `CLIENT_ORIGIN` | No | Primary exact client origin used for redirects and CORS; defaults to `http://localhost:3000`. |
+| `CLIENT_ORIGINS` | No | Comma-separated additional exact origins allowed by CORS and Better Auth; `http://localhost:3000` and `https://greenbaskets-client.vercel.app` are always allowed. |
 | `BETTER_AUTH_URL` | No | Server origin used by Better Auth; defaults to `http://localhost:5000`. |
 | `BETTER_AUTH_SECRET` | Yes | Private secret of at least 32 characters. Generate a unique value; do not reuse the example. |
 | `MONGODB_URI` | Yes | MongoDB connection URI. |

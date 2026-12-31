@@ -1,9 +1,36 @@
 import "dotenv/config"
 import { z } from "zod"
 
+const originSchema = z.url().refine(
+  (value) => {
+    try {
+      const url = new URL(value)
+      return (
+        (url.protocol === "http:" || url.protocol === "https:") &&
+        url.origin === value
+      )
+    } catch {
+      return false
+    }
+  },
+  "Origin must be an exact http(s) origin without path, query, or trailing slash",
+)
+
 const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(5000),
-  CLIENT_ORIGIN: z.url().default("http://localhost:3000"),
+  CLIENT_ORIGIN: originSchema.default("http://localhost:3000"),
+  CLIENT_ORIGINS: z
+    .string()
+    .optional()
+    .transform((value) =>
+      value
+        ? value
+            .split(",")
+            .map((origin) => origin.trim())
+            .filter(Boolean)
+        : [],
+    )
+    .pipe(z.array(originSchema)),
   BETTER_AUTH_URL: z.url().default("http://localhost:5000"),
   BETTER_AUTH_SECRET: z
     .string()
@@ -39,3 +66,12 @@ if (!result.success) {
 }
 
 export const env = result.data
+
+const defaultClientOrigins = [
+  "http://localhost:3000",
+  "https://greenbaskets-client.vercel.app",
+] as const
+
+export const ALLOWED_CLIENT_ORIGINS: readonly string[] = [
+  ...new Set([...defaultClientOrigins, env.CLIENT_ORIGIN, ...env.CLIENT_ORIGINS]),
+]
